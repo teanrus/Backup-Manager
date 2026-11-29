@@ -3,7 +3,7 @@
 Синхронизация локальных каталогов с удалённым SMB-сервером
 
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.2.2-blue?style=for-the-badge)](package.json)
+[![Version](https://img.shields.io/badge/version-3.2.3-blue?style=for-the-badge)](package.json)
 ![Purpose](https://img.shields.io/badge/Purpose-Backup_Automation-2E8B57?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/Platform-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)
 
