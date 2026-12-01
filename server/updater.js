@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +8,7 @@ const releaseTag = 'dist';
 const releaseApiUrl = `https://api.github.com/repos/${repository}/releases/tags/${releaseTag}`;
 const releasePageUrl = `https://github.com/${repository}/releases/tag/${releaseTag}`;
 const maxPackageBytes = 250 * 1024 * 1024;
+const checksumManifestName = 'SHA256SUMS';
 
 function runQuery(command, args) {
   const result = spawnSync(command, args, {
@@ -77,6 +78,9 @@ export function selectReleaseAsset(release, format) {
     .sort((left, right) => comparePackageVersions(right.version, left.version));
   if (!candidates.length) {
     throw new Error(`В Release ${releaseTag} не найден пакет формата ${format.toUpperCase()}.`);
+  }
+  if (!release.assets.some(asset => asset.name === checksumManifestName)) {
+    throw new Error(`В Release ${releaseTag} не найден файл контрольных сумм ${checksumManifestName}.`);
   }
   return candidates[0];
 }
@@ -149,22 +153,40 @@ export async function checkForUpdate() {
   };
 }
 
-async function readLimitedBody(response) {
+async function readLimitedBody(
+  response,
+  maxBytes = maxPackageBytes,
+  limitMessage = 'Размер пакета превышает допустимый предел 250 МБ.',
+  missingMessage = 'GitHub не вернул содержимое пакета.',
+) {
   const reader = response.body?.getReader();
-  if (!reader) throw new Error('GitHub не вернул содержимое пакета.');
+  if (!reader) throw new Error(missingMessage);
   const chunks = [];
   let totalBytes = 0;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     totalBytes += value.byteLength;
-    if (totalBytes > maxPackageBytes) {
+    if (totalBytes > maxBytes) {
       await reader.cancel();
-      throw new Error('Размер пакета превышает допустимый предел 250 МБ.');
+      throw new Error(limitMessage);
     }
     chunks.push(Buffer.from(value));
   }
   return Buffer.concat(chunks, totalBytes);
+}
+
+export function verifyPackageChecksum(packageBytes, manifest, assetName) {
+  const entries = manifest.split(/\r?\n/)
+    .map(line => line.match(/^([a-f\d]{64}) [ *](.+)$/i))
+    .filter(match => match?.[2] === assetName);
+  if (entries.length !== 1) {
+    throw new Error(`В ${checksumManifestName} должна быть ровно одна контрольная сумма для ${assetName}.`);
+  }
+  const actualChecksum = createHash('sha256').update(packageBytes).digest('hex');
+  if (actualChecksum !== entries[0][1].toLowerCase()) {
+    throw new Error(`Контрольная сумма SHA-256 пакета ${assetName} не совпадает.`);
+  }
 }
 
 function verifyPackage(packagePath, format, expectedVersion) {
@@ -210,12 +232,29 @@ export async function startPackageUpdate(update, dataDir, updaterScriptPath) {
   const downloadUrl = `https://github.com/${repository}/releases/download/${releaseTag}/${encodeURIComponent(update.assetName)}`;
   let handedOffToSystemd = false;
   try {
+    const checksumUrl = `https://github.com/${repository}/releases/download/${releaseTag}/${checksumManifestName}`;
+    const checksumResponse = await fetch(checksumUrl, {
+      headers: { 'User-Agent': 'Backup-Manager' },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!checksumResponse.ok) {
+      throw new Error(`Не удалось скачать файл контрольных сумм из GitHub (HTTP ${checksumResponse.status}).`);
+    }
+    const checksumBytes = await readLimitedBody(
+      checksumResponse,
+      64 * 1024,
+      'Размер файла контрольных сумм превышает допустимый предел 64 КБ.',
+      'GitHub не вернул файл контрольных сумм.',
+    );
+    const checksumManifest = checksumBytes.toString('utf8');
+
     const response = await fetch(downloadUrl, {
       headers: { 'User-Agent': 'Backup-Manager' },
       signal: AbortSignal.timeout(120_000),
     });
     if (!response.ok) throw new Error(`Не удалось скачать пакет из GitHub (HTTP ${response.status}).`);
     const packageBytes = await readLimitedBody(response);
+    verifyPackageChecksum(packageBytes, checksumManifest, update.assetName);
     await writeFile(packagePath, packageBytes, { mode: 0o600, flag: 'wx' });
     verifyPackage(packagePath, update.format, update.latestVersion);
 

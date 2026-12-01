@@ -44,6 +44,11 @@ jobs:
       - name: Collect RPM package
         run: cp "$HOME"/rpmbuild/RPMS/noarch/backup-manager-*.rpm dist/packages/
 
+      - name: Create package checksums
+        run: |
+          cd dist/packages
+          sha256sum -- *.deb *.rpm > SHA256SUMS
+
       - name: Create or update dist release
         env:
           GH_TOKEN: ${{ github.token }}
