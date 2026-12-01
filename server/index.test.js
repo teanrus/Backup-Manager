@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, chown, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -60,7 +60,7 @@ before(async () => {
   await writeFile(path.join(mockBinDir, 'mount.cifs'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(
     path.join(mockBinDir, 'rsync'),
-    '#!/bin/sh\nprintf "%s\\n" "$@" > "$RSYNC_ARGS_LOG"\nif [ -f "$RSYNC_WAIT_FLAG" ]; then exec sleep 30; fi\nif [ -f "$RSYNC_ERROR_FLAG" ]; then\n  printf \'rsync: [sender] open "locked.txt" failed: Permission denied (13)\\n\' >&2\n  i=0\n  while [ "$i" -lt 20000 ]; do\n    printf "verbose directory listing line %s\\n" "$i"\n    i=$((i + 1))\n  done\n  exit 23\nfi\nfor arg in "$@"; do\n  if [ "$arg" = "--dry-run" ]; then printf "*deleting old-file.txt\\n"; fi\ndone\nprintf " 50%%\\r" >&2\nprintf "Number of files: 1\\nTotal file size: 0 bytes\\n"\n',
+    '#!/bin/sh\nprintf "%s\\n" "$@" > "$RSYNC_ARGS_LOG"\nif [ -f "$RSYNC_WAIT_FLAG" ]; then exec sleep 30; fi\nif [ -f "$RSYNC_ERROR_FLAG" ]; then\n  printf \'rsync: [sender] open "locked.txt" failed: Permission denied (13)\\n\' >&2\n  i=0\n  while [ "$i" -lt 20000 ]; do\n    printf "verbose directory listing line %s\\n" "$i"\n    i=$((i + 1))\n  done\n  exit 23\nfi\nrestore=0\nprevious=\'\'\nsource_arg=\'\'\nfor arg in "$@"; do\n  if [ "$arg" = "--dry-run" ]; then printf "*deleting old-file.txt\\n"; fi\n  if [ "$arg" = "--no-links" ]; then restore=1; fi\n  source_arg=$previous\n  previous=$arg\ndone\n    if [ "$restore" -eq 1 ]; then\n  if [ -d "$source_arg" ]; then cp -a "$source_arg/." "$previous"; else cp -a "$source_arg" "$previous"; fi\nfi\nprintf " 50%%\\r" >&2\nprintf "Number of files: 1\\nTotal file size: 0 bytes\\n"\n',
     { mode: 0o755 },
   );
   await writeFile(
@@ -441,6 +441,9 @@ test('recovery lists and downloads files and rejects paths outside the machine r
   assert.deepEqual(emptyListing.entries, []);
   await mkdir(path.join(machineRoot, 'Documents'), { recursive: true });
   await writeFile(path.join(machineRoot, 'Documents', 'readme.txt'), 'restorable');
+  if (process.getuid?.() === 0) {
+    await chown(path.join(machineRoot, 'Documents', 'readme.txt'), 65534, 65534);
+  }
   const listingResponse = await apiRequest(`${baseUrl}/api/recovery`);
   assert.equal(listingResponse.status, 200);
   const listing = await listingResponse.json();
@@ -454,6 +457,32 @@ test('recovery lists and downloads files and rejects paths outside the machine r
     body: JSON.stringify({ path: 'Documents/readme.txt', targetPath: restorePath }),
   });
   assert.equal(restoreResponse.status, 200);
+  const restoreParentStats = await stat(dataDir);
+  const restoredFileStats = await stat(restorePath);
+  assert.equal(restoredFileStats.uid, restoreParentStats.uid);
+  assert.equal(restoredFileStats.gid, restoreParentStats.gid);
+
+  await mkdir(path.join(machineRoot, 'Private'), { recursive: true, mode: 0o700 });
+  await writeFile(path.join(machineRoot, 'Private', 'secret.txt'), 'restored directory');
+  if (process.getuid?.() === 0) {
+    await chown(path.join(machineRoot, 'Private'), 65534, 65534);
+    await chown(path.join(machineRoot, 'Private', 'secret.txt'), 65534, 65534);
+  }
+  const restoredDirectory = path.join(dataDir, 'restored-directory');
+  const directoryRestoreResponse = await apiRequest(`${baseUrl}/api/recovery/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: 'Private', targetPath: restoredDirectory }),
+  });
+  assert.equal(directoryRestoreResponse.status, 200);
+  const restoredDirectoryStats = await stat(restoredDirectory);
+  const restoredNestedFileStats = await stat(path.join(restoredDirectory, 'secret.txt'));
+  assert.equal(restoredDirectoryStats.uid, restoreParentStats.uid);
+  assert.equal(restoredDirectoryStats.gid, restoreParentStats.gid);
+  assert.equal(restoredNestedFileStats.uid, restoreParentStats.uid);
+  assert.equal(restoredNestedFileStats.gid, restoreParentStats.gid);
+  assert.equal(await readFile(path.join(restoredDirectory, 'secret.txt'), 'utf8'), 'restored directory');
+
   const nonEmptyTarget = path.join(dataDir, 'non-empty-restore');
   await mkdir(nonEmptyTarget);
   await writeFile(path.join(nonEmptyTarget, 'existing.txt'), 'keep');

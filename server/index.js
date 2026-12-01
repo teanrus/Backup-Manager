@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -680,6 +680,15 @@ async function listRecoveryEntries(relativePath) {
   );
 }
 
+async function setRecoveryOwner(target, uid, gid) {
+  const entryStats = await lstat(target);
+  await lchown(target, uid, gid);
+  if (!entryStats.isDirectory() || entryStats.isSymbolicLink()) return;
+  for (const entry of await readdir(target)) {
+    await setRecoveryOwner(path.join(target, entry), uid, gid);
+  }
+}
+
 async function listLocalDirectories(requestedPath) {
   if (typeof requestedPath !== 'string' || !path.isAbsolute(requestedPath) ||
       requestedPath.length > 4096 || requestedPath.includes('\0')) {
@@ -929,6 +938,7 @@ async function handleRequest(request, response) {
         throw error;
       }
       assertSeparatePaths(path.resolve(target), path.resolve(state.smbConfig.mountPoint));
+      const targetParent = path.dirname(path.resolve(target));
       const sourceStats = await stat(source);
       if (!sourceStats.isFile() && !sourceStats.isDirectory()) {
         const error = new Error('Выбранный объект нельзя восстановить.');
@@ -941,6 +951,7 @@ async function handleRequest(request, response) {
         error.status = 400;
         throw error;
       }
+      const targetParentStats = await stat(targetParent);
       if ((await readdir(target)).length > 0) {
         const error = new Error('Каталог восстановления должен быть пустым, чтобы избежать перезаписи файлов.');
         error.status = 409;
@@ -952,6 +963,9 @@ async function handleRequest(request, response) {
         const args = ['-a', '--no-links', '--no-devices', '--no-specials', '--one-file-system'];
         args.push(sourceStats.isDirectory() ? `${source}${path.sep}` : source, `${target}${path.sep}`);
         await runCommand('rsync', args);
+      }
+      if (process.getuid?.() === 0) {
+        await setRecoveryOwner(target, targetParentStats.uid, targetParentStats.gid);
       }
       await addLog('success', `Данные восстановлены в ${target}.`);
       return sendJson(response, 200, { ok: true });
