@@ -29,6 +29,24 @@ export interface AppState {
   };
 }
 
+export interface DiagnosticCheck {
+  id: string;
+  label: string;
+  status: 'ok' | 'warning' | 'error';
+  message: string;
+  details?: string;
+  capacity?: {
+    totalBytes: number;
+    usedBytes?: number;
+    freeBytes: number;
+  };
+}
+
+export interface DiagnosticsReport {
+  checkedAt: string;
+  checks: DiagnosticCheck[];
+}
+
 export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;
@@ -105,6 +123,7 @@ export const api = {
   checkForUpdate: () => request<UpdateInfo>('/api/updates'),
   installUpdate: () => request<UpdateInstallStatus>('/api/updates/install', { method: 'POST' }),
   getUpdateStatus: () => request<UpdateInstallStatus>('/api/updates/status'),
+  getDiagnostics: () => request<DiagnosticsReport>('/api/diagnostics'),
   getSmbSpace: () => request<SmbSpace>('/api/smb/space'),
   getLocalDirectories: (directoryPath: string) =>
     request<{ path: string; directories: LocalDirectory[] }>(

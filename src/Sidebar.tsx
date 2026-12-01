@@ -14,6 +14,7 @@ const menuItems: { page: Page; icon: string; label: string }[] = [
   { page: 'recovery', icon: 'fa-box-open', label: 'Восстановление' },
   { page: 'schedule', icon: 'fa-clock', label: 'Расписание' },
   { page: 'smb', icon: 'fa-server', label: 'SMB сервер' },
+  { page: 'diagnostics', icon: 'fa-stethoscope', label: 'Диагностика' },
   { page: 'logs', icon: 'fa-file-lines', label: 'Журнал' },
   { page: 'settings', icon: 'fa-gear', label: 'Настройки' },
   { page: 'about', icon: 'fa-circle-info', label: 'О программе' },

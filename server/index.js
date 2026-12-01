@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -420,6 +421,190 @@ async function testSmbConnection() {
   return withCredentials(credentialsPath =>
     runCommand('smbclient', [`//${state.smbConfig.server}/${state.smbConfig.share}`, '-A', credentialsPath, '-c', 'ls'], { timeout: 15000 }),
   );
+}
+
+function diagnosticResult(id, label, status, message, details, capacity) {
+  return {
+    id,
+    label,
+    status,
+    message,
+    ...(details ? { details } : {}),
+    ...(capacity ? { capacity } : {}),
+  };
+}
+
+function commandAvailable(command) {
+  return (process.env.PATH || '').split(path.delimiter).some(directory => {
+    try {
+      accessSync(path.resolve(directory || '.', command), constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function captureDiagnostic(id, label, check) {
+  try {
+    return await check();
+  } catch (error) {
+    return diagnosticResult(id, label, 'error', error instanceof Error ? error.message : String(error));
+  }
+}
+
+function checkExecutable(id, label, command) {
+  if (!commandAvailable(command)) {
+    return diagnosticResult(id, label, 'error', `Команда ${command} не найдена в PATH.`);
+  }
+  const result = spawnSync(command, ['--version'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: { ...process.env, LC_ALL: 'C' },
+  });
+  if (result.error) {
+    return diagnosticResult(id, label, 'warning', `Команда найдена, но не удалось прочитать версию: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    return diagnosticResult(
+      id,
+      label,
+      'warning',
+      'Команда найдена, но проверка версии завершилась с ошибкой.',
+      (result.stderr || result.stdout || '').trim(),
+    );
+  }
+  const version = (result.stdout || result.stderr || '').trim().split(/\r?\n/)[0];
+  return diagnosticResult(id, label, 'ok', version || `Команда ${command} доступна.`);
+}
+
+function smbConfigurationIsComplete() {
+  const { server, share, username, mountPoint } = state.smbConfig;
+  return Boolean(server && share && username && path.isAbsolute(mountPoint) &&
+    path.resolve(mountPoint) !== path.parse(mountPoint).root);
+}
+
+async function readMountedSmbSpace() {
+  const { server, share, mountPoint } = state.smbConfig;
+  if (!server || !share || !mountPoint) {
+    return { available: false, status: 'warning', message: 'Сначала заполните настройки SMB.' };
+  }
+  const mount = spawnSync('findmnt', ['-n', '-o', 'SOURCE', '--mountpoint', mountPoint], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  if (mount.error) {
+    throw new Error(`Не удалось проверить точку монтирования: ${mount.error.message}`);
+  }
+  if (mount.status !== 0) {
+    return {
+      available: false,
+      status: 'warning',
+      message: `Ресурс не смонтирован в ${mountPoint}. Диагностика не подключает SMB автоматически.`,
+    };
+  }
+  const mountedSource = mount.stdout.trim();
+  if (mountedSource !== `//${server}/${share}`) {
+    return {
+      available: false,
+      status: 'error',
+      message: `В ${mountPoint} смонтирован другой ресурс: ${mountedSource || 'источник не определён'}.`,
+    };
+  }
+  const filesystem = await statfs(mountPoint);
+  const totalBytes = filesystem.blocks * filesystem.bsize;
+  const freeBytes = filesystem.bavail * filesystem.bsize;
+  return {
+    available: true,
+    status: freeBytes === 0 ? 'error' : 'ok',
+    message: freeBytes === 0 ? 'На SMB-ресурсе не осталось свободного места.' : 'Сетевое хранилище доступно.',
+    totalBytes,
+    usedBytes: Math.max(0, totalBytes - freeBytes),
+    freeBytes,
+  };
+}
+
+async function runSystemDiagnostics() {
+  const checks = await Promise.all([
+    captureDiagnostic('os', 'ОС Linux', async () => process.platform === 'linux'
+      ? diagnosticResult('os', 'ОС Linux', 'ok', `${os.type()} ${os.release()}`)
+      : diagnosticResult('os', 'ОС Linux', 'error', `Текущая ОС ${os.type()}; резервирование поддерживается в Linux.`)),
+    captureDiagnostic('rsync', 'rsync', async () => checkExecutable('rsync', 'rsync', 'rsync')),
+    captureDiagnostic('tar', 'tar', async () => checkExecutable('tar', 'tar', 'tar')),
+    captureDiagnostic('smbclient', 'smbclient', async () => checkExecutable('smbclient', 'smbclient', 'smbclient')),
+    captureDiagnostic('mount-cifs', 'mount.cifs', async () => checkExecutable('mount-cifs', 'mount.cifs', 'mount.cifs')),
+    captureDiagnostic('systemd', 'systemd', async () => {
+      const executable = checkExecutable('systemd', 'systemd', 'systemctl');
+      if (executable.status !== 'ok') return executable;
+      const result = spawnSync('systemctl', ['is-system-running'], {
+        encoding: 'utf8',
+        timeout: 5000,
+        env: { ...process.env, LC_ALL: 'C' },
+      });
+      if (result.error) return diagnosticResult('systemd', 'systemd', 'error', result.error.message);
+      const serviceState = (result.stdout || result.stderr || '').trim();
+      if (serviceState === 'running') return diagnosticResult('systemd', 'systemd', 'ok', 'systemd работает.');
+      if (serviceState === 'degraded') {
+        return diagnosticResult('systemd', 'systemd', 'warning', 'systemd работает в режиме degraded; проверьте состояние служб.');
+      }
+      return diagnosticResult('systemd', 'systemd', 'error', `systemd недоступен или не работает (${serviceState || `код ${result.status}`}).`);
+    }),
+    captureDiagnostic('smb-config', 'Конфигурация SMB', async () => {
+      if (!smbConfigurationIsComplete()) {
+        return diagnosticResult('smb-config', 'Конфигурация SMB', 'warning', 'Укажите сервер, общий ресурс, пользователя и допустимую точку монтирования.');
+      }
+      const { server, share, mountPoint } = state.smbConfig;
+      return diagnosticResult('smb-config', 'Конфигурация SMB', 'ok', `//${server}/${share}`, `Точка монтирования: ${mountPoint}`);
+    }),
+    captureDiagnostic('smb-access', 'Доступность SMB', async () => {
+      if (!smbConfigurationIsComplete()) {
+        return diagnosticResult('smb-access', 'Доступность SMB', 'warning', 'Проверка пропущена: настройте SMB.');
+      }
+      if (!commandAvailable('smbclient')) {
+        return diagnosticResult('smb-access', 'Доступность SMB', 'error', 'Проверка невозможна: не найдена команда smbclient.');
+      }
+      const startedAt = Date.now();
+      await testSmbConnection();
+      return diagnosticResult(
+        'smb-access',
+        'Доступность SMB',
+        'ok',
+        'Подключение и чтение общего ресурса подтверждены.',
+        `Проверка заняла ${((Date.now() - startedAt) / 1000).toFixed(1)} с.`,
+      );
+    }),
+    captureDiagnostic('local-storage', 'Локальный диск', async () => {
+      await access(dataDir, constants.R_OK | constants.W_OK | constants.X_OK);
+      const filesystem = await statfs(dataDir);
+      const totalBytes = filesystem.blocks * filesystem.bsize;
+      const freeBytes = filesystem.bavail * filesystem.bsize;
+      return diagnosticResult(
+        'local-storage',
+        'Локальный диск',
+        freeBytes === 0 ? 'error' : 'ok',
+        freeBytes === 0 ? 'Нет свободного места для локальных данных.' : 'Каталог данных доступен для чтения и записи.',
+        `Каталог: ${dataDir}`,
+        { totalBytes, freeBytes },
+      );
+    }),
+    captureDiagnostic('smb-mount', 'Точка монтирования SMB', async () => {
+      const space = await readMountedSmbSpace();
+      return diagnosticResult('smb-mount', 'Точка монтирования SMB', space.status, space.message);
+    }),
+    captureDiagnostic('smb-storage', 'Свободное место на SMB', async () => {
+      const space = await readMountedSmbSpace();
+      if (!space.available) return diagnosticResult('smb-storage', 'Свободное место на SMB', space.status, space.message);
+      return diagnosticResult(
+        'smb-storage',
+        'Свободное место на SMB',
+        space.status,
+        space.message,
+        undefined,
+        { totalBytes: space.totalBytes, usedBytes: space.usedBytes, freeBytes: space.freeBytes },
+      );
+    }),
+  ]);
+  return { checkedAt: new Date().toISOString(), checks };
 }
 
 async function mountShare(sourcePath) {
@@ -1047,6 +1232,9 @@ async function handleRequest(request, response) {
   const url = new URL(request.url, 'http://localhost');
   try {
     if (request.method === 'GET' && url.pathname === '/api/health') return sendJson(response, 200, { ready: true });
+    if (request.method === 'GET' && url.pathname === '/api/diagnostics') {
+      return sendJson(response, 200, await runSystemDiagnostics());
+    }
     if (request.method === 'GET' && url.pathname === '/api/state') return sendJson(response, 200, publicState());
     if (request.method === 'GET' && url.pathname === '/api/updates') {
       return sendJson(response, 200, await checkForUpdate());
@@ -1329,23 +1517,13 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'GET' && url.pathname === '/api/smb/space') {
-      const { server: smbServer, share, mountPoint } = state.smbConfig;
-      if (!smbServer || !share || !mountPoint) {
-        return sendJson(response, 200, { available: false });
-      }
-      const mount = spawnSync('findmnt', ['-n', '-o', 'SOURCE', '--mountpoint', mountPoint], { encoding: 'utf8' });
-      if (mount.error) throw new Error(`Не удалось проверить точку монтирования SMB: ${mount.error.message}`);
-      if (mount.status !== 0 || mount.stdout.trim() !== `//${smbServer}/${share}`) {
-        return sendJson(response, 200, { available: false });
-      }
-      const filesystem = await statfs(mountPoint);
-      const totalBytes = filesystem.blocks * filesystem.bsize;
-      const freeBytes = filesystem.bavail * filesystem.bsize;
+      const space = await readMountedSmbSpace();
+      if (!space.available) return sendJson(response, 200, { available: false });
       return sendJson(response, 200, {
         available: true,
-        totalBytes,
-        usedBytes: Math.max(0, totalBytes - freeBytes),
-        freeBytes,
+        totalBytes: space.totalBytes,
+        usedBytes: space.usedBytes,
+        freeBytes: space.freeBytes,
       });
     }
 

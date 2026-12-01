@@ -72,6 +72,8 @@ before(async () => {
     { mode: 0o755 },
   );
   await writeFile(path.join(mockBinDir, 'mount.cifs'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await writeFile(path.join(mockBinDir, 'smbclient'), '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "mock smbclient 1.0\\n"; fi\nexit 0\n', { mode: 0o755 });
+  await writeFile(path.join(mockBinDir, 'systemctl'), '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "systemd 1.0\\n"; elif [ "$1" = "is-system-running" ]; then printf "running\\n"; fi\nexit 0\n', { mode: 0o755 });
   await writeFile(
     path.join(mockBinDir, 'rsync'),
     `#!/bin/sh
@@ -344,6 +346,45 @@ test('SMB capacity is returned only for the already mounted configured share', a
   });
   const unmountedSpace = await (await apiRequest(`${baseUrl}/api/smb/space`)).json();
   assert.deepEqual(unmountedSpace, { available: false });
+  await assert.rejects(stat(unmountedPath), { code: 'ENOENT' });
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint: path.join(dataDir, 'mount'),
+    }),
+  });
+});
+
+test('diagnostics checks system requirements without creating an SMB mountpoint', async () => {
+  const unmountedPath = path.join(dataDir, 'diagnostics-unmounted');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint: unmountedPath,
+    }),
+  });
+
+  const response = await apiRequest(`${baseUrl}/api/diagnostics`);
+  assert.equal(response.status, 200);
+  const report = await response.json();
+  assert.ok(report.checkedAt);
+  const checks = Object.fromEntries(report.checks.map(check => [check.id, check]));
+  assert.equal(checks.os.status, 'ok');
+  assert.equal(checks.rsync.status, 'ok');
+  assert.equal(checks.tar.status, 'ok');
+  assert.equal(checks.smbclient.status, 'ok');
+  assert.equal(checks['mount-cifs'].status, 'ok');
+  assert.equal(checks.systemd.status, 'ok');
+  assert.equal(checks['smb-config'].status, 'ok');
+  assert.equal(checks['smb-access'].status, 'ok');
+  assert.equal(checks['local-storage'].status, 'ok');
+  assert.equal(checks['smb-mount'].status, 'warning');
+  assert.equal(checks['smb-storage'].status, 'warning');
+  assert.ok(checks['local-storage'].capacity.freeBytes > 0);
   await assert.rejects(stat(unmountedPath), { code: 'ENOENT' });
   await apiRequest(`${baseUrl}/api/smb`, {
     method: 'PUT',

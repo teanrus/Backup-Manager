@@ -9,6 +9,7 @@ import { LogsPage } from './LogsPage';
 import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { RecoveryPage } from './RecoveryPage';
+import { DiagnosticsPage } from './DiagnosticsPage';
 import { api, AppState, BackupSettings } from './api';
 
 const emptyState: AppState = {
@@ -125,6 +126,8 @@ function App() {
         return <SchedulePage jobs={appState.jobs} onUpdateSchedule={handleUpdateSchedule} />;
       case 'logs':
         return <LogsPage logs={appState.logs} />;
+      case 'diagnostics':
+        return <DiagnosticsPage />;
       case 'settings':
         return <SettingsPage settings={appState.settings} backupMountPoint={appState.smbConfig.mountPoint} onSave={handleSaveSettings} />;
       case 'about':
