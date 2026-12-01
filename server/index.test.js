@@ -12,6 +12,7 @@ let baseUrl;
 let dataDir;
 let backend;
 let staleMountPoint;
+let mockSmbMountPoint;
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const testToken = 'test-api-token';
 const legacyExcludePatterns = [
@@ -47,14 +48,27 @@ function apiRequest(url, options = {}) {
 before(async () => {
   dataDir = await mkdtemp(path.join(os.tmpdir(), 'backup-manager-api-'));
   await writeFile(path.join(dataDir, 'state.json'), JSON.stringify({
-    settings: { excludePatterns: legacyExcludePatterns },
+    schemaVersion: 1,
+    jobs: [{
+      id: 'legacy-sync',
+      name: 'Legacy documents',
+      sourcePath: path.join(dataDir, 'legacy-documents'),
+      enabled: false,
+      schedule: { type: 'manual' },
+      size: '—',
+      filesCount: 0,
+      lastRun: null,
+      lastStatus: 'never',
+    }],
+    settings: { excludePatterns: legacyExcludePatterns, createArchive: true, archiveRetention: 3 },
   }));
   staleMountPoint = path.join(dataDir, 'stale-mount');
+  mockSmbMountPoint = path.join(dataDir, 'mock-mounted-smb');
   const mockBinDir = path.join(dataDir, 'bin');
   await mkdir(mockBinDir);
   await writeFile(
     path.join(mockBinDir, 'findmnt'),
-    '#!/bin/sh\ncase " $* " in\n  *" --target "*) printf "/dev/mapper/astra29487-lv_root\\n"; exit 0 ;;\n  *" --mountpoint $MOCK_STALE_MOUNTPOINT "*) printf "//files.example.local/backups\\n"; exit 0 ;;\n  *" --mountpoint "*) exit 1 ;;\n  *) exit 2 ;;\nesac\n',
+    '#!/bin/sh\ncase " $* " in\n  *" --target "*) printf "/dev/mapper/astra29487-lv_root\\n"; exit 0 ;;\n  *" --mountpoint $MOCK_SMB_MOUNTPOINT "*) printf "//files.example.local/backups\\n"; exit 0 ;;\n  *" --mountpoint $MOCK_STALE_MOUNTPOINT "*) printf "//files.example.local/backups\\n"; exit 0 ;;\n  *" --mountpoint "*) exit 1 ;;\n  *) exit 2 ;;\nesac\n',
     { mode: 0o755 },
   );
   await writeFile(path.join(mockBinDir, 'mount.cifs'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -88,6 +102,7 @@ before(async () => {
       RSYNC_WAIT_FLAG: path.join(dataDir, 'rsync-wait'),
       TAR_CHANGED_FLAG: path.join(dataDir, 'tar-changed'),
       MOCK_STALE_MOUNTPOINT: staleMountPoint,
+      MOCK_SMB_MOUNTPOINT: mockSmbMountPoint,
       PATH: `${mockBinDir}:${process.env.PATH || ''}`,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -146,6 +161,7 @@ test('API persists application data and protects SMB credentials', async () => {
   });
   assert.equal(jobResponse.status, 201);
   const job = await jobResponse.json();
+  assert.equal(job.mode, 'sync');
 
   const scheduleResponse = await apiRequest(`${baseUrl}/api/jobs/${job.id}`, {
     method: 'PATCH',
@@ -173,15 +189,20 @@ test('API persists application data and protects SMB credentials', async () => {
   const stateResponse = await apiRequest(`${baseUrl}/api/state`);
   const state = await stateResponse.json();
   assert.ok(state.settings.excludePatterns.includes('*.desktop'));
-  assert.equal(state.jobs.length, 1);
+  assert.equal(state.jobs.length, 3);
+  assert.equal(state.jobs.find(item => item.id === 'legacy-sync')?.mode, 'sync');
+  const migratedArchive = state.jobs.find(item => item.name === 'Legacy documents — архив');
+  assert.equal(migratedArchive.mode, 'archive');
+  assert.equal(migratedArchive.archiveRetention, 3);
   assert.equal(state.jobs[0].enabled, false);
-  assert.equal(state.jobs[0].name, 'Documents updated');
+  assert.equal(state.jobs.find(item => item.id === job.id)?.name, 'Documents updated');
   assert.equal(state.smbConfig.password, '');
   assert.equal(state.smbConfig.passwordConfigured, true);
   const persisted = await readFile(path.join(dataDir, 'state.json'), 'utf8');
   const persistedState = JSON.parse(persisted);
   assert.equal(persistedState.smbConfig.password, 'test-secret');
-  assert.equal(persistedState.schemaVersion, 1);
+  assert.equal(persistedState.schemaVersion, 2);
+  assert.equal('createArchive' in persistedState.settings, false);
   assert.ok(persistedState.settings.excludePatterns.includes('*.desktop'));
 
   const crossOrigin = await apiRequest(`${baseUrl}/api/state`, { headers: { Origin: 'http://attacker.example' } });
@@ -196,9 +217,71 @@ test('API rejects mutations without a JSON content type', async () => {
   assert.equal(response.status, 415);
 });
 
+test('job modes and retention limits are validated by the API', async () => {
+  const invalidMode = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Invalid mode', sourcePath: path.join(dataDir, 'invalid-mode'),
+      enabled: false, schedule: { type: 'manual' }, mode: 'unknown',
+    }),
+  });
+  assert.equal(invalidMode.status, 400);
+
+  const invalidRetention = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Invalid history', sourcePath: path.join(dataDir, 'invalid-history'),
+      enabled: false, schedule: { type: 'manual' }, mode: 'history', historyRetention: 101,
+    }),
+  });
+  assert.equal(invalidRetention.status, 400);
+});
+
 test('API requires authentication when a token file is configured', async () => {
   const response = await fetch(`${baseUrl}/api/state`);
   assert.equal(response.status, 401);
+});
+
+test('SMB capacity is returned only for the already mounted configured share', async () => {
+  await mkdir(mockSmbMountPoint);
+  const smbResponse = await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint: mockSmbMountPoint,
+    }),
+  });
+  assert.equal(smbResponse.status, 200);
+  const mountedSpace = await (await apiRequest(`${baseUrl}/api/smb/space`)).json();
+  assert.equal(mountedSpace.available, true);
+  assert.ok(mountedSpace.totalBytes > 0);
+  assert.ok(mountedSpace.usedBytes >= 0);
+  assert.ok(mountedSpace.freeBytes >= 0);
+  assert.equal(mountedSpace.totalBytes, mountedSpace.usedBytes + mountedSpace.freeBytes);
+
+  const unmountedPath = path.join(dataDir, 'unmounted-smb');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint: unmountedPath,
+    }),
+  });
+  const unmountedSpace = await (await apiRequest(`${baseUrl}/api/smb/space`)).json();
+  assert.deepEqual(unmountedSpace, { available: false });
+  await assert.rejects(stat(unmountedPath), { code: 'ENOENT' });
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint: path.join(dataDir, 'mount'),
+    }),
+  });
 });
 
 test('large-file transfer limit is disabled by default with a 50 MB threshold', async () => {
@@ -354,7 +437,7 @@ test('dry-run reports deletions and passes delete-delay to rsync', async () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       compression: false, deleteExtra: true, deleteDelay: true, verbose: false, inPlace: false,
-      createArchive: false, archiveRetention: 1, excludeLargeFiles: true, maxFileSizeMB: 25,
+      excludeLargeFiles: true, maxFileSizeMB: 25,
       excludePatterns: [], bandwidthLimit: 0, retries: 1,
       notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
     }),
@@ -495,10 +578,11 @@ test('recovery lists and downloads files and rejects paths outside the machine r
   assert.equal((await apiRequest(`${baseUrl}/api/recovery?path=..%2F..%2Fetc`)).status, 400);
 });
 
-test('archives are created after synchronization and retention keeps the newest copy', async () => {
+test('archive jobs create archives independently and keep the configured newest copy', async () => {
   const sourcePath = path.join(dataDir, 'archive-source');
   const mountPoint = path.join(dataDir, 'archive-mount');
   await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'payload.txt'), 'archive payload');
   await apiRequest(`${baseUrl}/api/smb`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -507,30 +591,25 @@ test('archives are created after synchronization and retention keeps the newest 
       password: '', domain: 'WORKGROUP', mountPoint,
     }),
   });
-  const settingsResponse = await apiRequest(`${baseUrl}/api/settings`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      compression: false, deleteExtra: false, deleteDelay: false, verbose: false, inPlace: false,
-      createArchive: true, archiveRetention: 1, excludePatterns: [], bandwidthLimit: 0, retries: 1,
-      notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
-    }),
-  });
-  assert.equal(settingsResponse.status, 200);
   const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Archive test', sourcePath, enabled: false, schedule: { type: 'manual' } }),
+    body: JSON.stringify({
+      name: 'Archive test', sourcePath, enabled: false, schedule: { type: 'manual' },
+      mode: 'archive', archiveRetention: 1,
+    }),
   });
   const job = await jobResponse.json();
+  assert.equal(job.mode, 'archive');
 
   for (let run = 1; run <= 2; run += 1) {
     if (run === 2) await new Promise(resolve => setTimeout(resolve, 1100));
+    await rm(path.join(dataDir, 'rsync-args.txt'), { force: true });
     assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
     let completed = false;
     for (let attempt = 0; attempt < 50; attempt += 1) {
       const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
-      const archiveSuccesses = state.logs.filter(log => log.jobName === job.name && log.message.includes('Архив создан.'));
+      const archiveSuccesses = state.logs.filter(log => log.jobName === job.name && log.message.includes('Архивное резервирование завершено.'));
       if (archiveSuccesses.length >= run) {
         completed = state.jobs.find(item => item.id === job.id)?.lastStatus === 'success';
         break;
@@ -539,7 +618,8 @@ test('archives are created after synchronization and retention keeps the newest 
     }
     assert.ok(completed, `Archive run ${run} did not complete successfully.`);
   }
-  const archiveDirectory = path.join(mountPoint, os.hostname(), 'archives');
+  await assert.rejects(readFile(path.join(dataDir, 'rsync-args.txt')), { code: 'ENOENT' });
+  const archiveDirectory = path.join(mountPoint, os.hostname(), 'archives', `${job.name}-${job.id.slice(0, 8)}`);
   const archives = (await readdir(archiveDirectory)).filter(name => name.endsWith('.tar.gz'));
   assert.equal(archives.length, 1);
   const previousArchive = archives[0];
@@ -549,11 +629,11 @@ test('archives are created after synchronization and retention keeps the newest 
     let completedWithWarning = false;
     for (let attempt = 0; attempt < 50; attempt += 1) {
       const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
-      const warning = state.logs.find(log => log.jobName === job.name && log.message.includes('архив не создан'));
+      const warning = state.logs.find(log => log.jobName === job.name && log.message.includes('Архив не создан'));
       if (warning) {
         completedWithWarning = warning.level === 'warning' &&
           warning.message.includes('./active.txt') &&
-          state.jobs.find(item => item.id === job.id)?.lastStatus === 'success';
+          state.jobs.find(item => item.id === job.id)?.lastStatus === 'error';
         break;
       }
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -562,6 +642,73 @@ test('archives are created after synchronization and retention keeps the newest 
     const remaining = await readdir(archiveDirectory);
     assert.deepEqual(remaining.filter(name => name.endsWith('.tar.gz')), [previousArchive]);
     assert.ok(!remaining.some(name => name.endsWith('.tmp')));
+  } finally {
+    await rm(path.join(dataDir, 'tar-changed'), { force: true });
+  }
+});
+
+test('history jobs preserve sync output and retain only the configured newest snapshots', async () => {
+  const sourcePath = path.join(dataDir, 'history-source');
+  const mountPoint = path.join(dataDir, 'history-mount');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'payload.txt'), 'first version');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint,
+    }),
+  });
+  const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'History test', sourcePath, enabled: false, schedule: { type: 'manual' },
+      mode: 'history', historyRetention: 2,
+    }),
+  });
+  const job = await jobResponse.json();
+  assert.equal(job.historyRetention, 2);
+
+  for (let run = 1; run <= 3; run += 1) {
+    if (run > 1) {
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      await writeFile(path.join(sourcePath, 'payload.txt'), `version ${run}`);
+    }
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+    let completed = false;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      const snapshots = state.logs.filter(log => log.jobName === job.name && log.message.includes('Снимок истории создан.'));
+      if (snapshots.length >= run) {
+        completed = state.jobs.find(item => item.id === job.id)?.lastStatus === 'success';
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(completed, `History run ${run} did not complete successfully.`);
+  }
+
+  const destination = path.join(mountPoint, os.hostname(), job.name);
+  assert.equal(await readFile(path.join(destination, 'payload.txt'), 'utf8'), 'version 3');
+  const snapshotDirectory = path.join(mountPoint, os.hostname(), 'history', `${job.name}-${job.id.slice(0, 8)}`);
+  const snapshots = (await readdir(snapshotDirectory)).filter(name => name.endsWith('.tar.gz'));
+  assert.equal(snapshots.length, 2);
+
+  await writeFile(path.join(dataDir, 'tar-changed'), '');
+  try {
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+    let failedSnapshot;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      failedSnapshot = state.jobs.find(item => item.id === job.id)?.lastStatus === 'error' &&
+        state.logs.some(log => log.jobName === job.name && log.message.includes('снимок истории не создан'));
+      if (failedSnapshot) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(failedSnapshot, 'A failed history snapshot should not report the whole task as successful.');
+    assert.equal((await readdir(snapshotDirectory)).filter(name => name.endsWith('.tar.gz')).length, 2);
   } finally {
     await rm(path.join(dataDir, 'tar-changed'), { force: true });
   }

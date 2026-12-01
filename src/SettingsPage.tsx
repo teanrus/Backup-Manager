@@ -88,26 +88,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
             'rsync не создаёт временный файл с точкой в начале имени и не переименовывает его после передачи. Если копирование прервётся, файл в копии может остаться неполным или повреждённым.',
           )}
           {toggle(
-            'Создавать архив после синхронизации',
-            settings.createArchive,
-            () => update({ createArchive: !settings.createArchive }),
-            'Архив .tar.gz сохраняется на SMB-сервере в отдельном каталоге для этой машины.',
-          )}
-          {settings.createArchive && (
-            <div className="max-w-sm">
-              <label className="block text-sm font-medium text-slate-700 mb-1.5">Хранить последних архивов</label>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                step={1}
-                value={settings.archiveRetention}
-                onChange={event => update({ archiveRetention: Number(event.target.value) })}
-                className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
-              />
-            </div>
-          )}
-          {toggle(
             'Не передавать большие файлы',
             settings.excludeLargeFiles,
             () => update({ excludeLargeFiles: !settings.excludeLargeFiles }),

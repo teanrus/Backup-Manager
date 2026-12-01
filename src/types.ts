@@ -13,6 +13,9 @@ export interface BackupJob {
   id: string;
   name: string;
   sourcePath: string;
+  mode: BackupMode;
+  historyRetention?: number;
+  archiveRetention?: number;
   enabled: boolean;
   lastRun: string | null;
   lastStatus: 'success' | 'error' | 'running' | 'cancelled' | 'never';
@@ -22,6 +25,8 @@ export interface BackupJob {
   progress?: number | null;
   progressMessage?: string;
 }
+
+export type BackupMode = 'sync' | 'history' | 'archive';
 
 export interface ScheduleConfig {
   type: 'manual' | 'hourly' | 'daily' | 'weekly' | 'custom';

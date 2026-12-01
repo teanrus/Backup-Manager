@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, LocalDirectory } from './api';
-import { BackupJob, ScheduleConfig } from './types';
+import { BackupJob, BackupMode, ScheduleConfig } from './types';
 
 interface JobsPageProps {
   jobs: BackupJob[];
@@ -9,7 +9,7 @@ interface JobsPageProps {
   onDryRunJob: (id: string) => void;
   onStopJob: (id: string) => void;
   onAddJob: (job: Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>) => void;
-  onUpdateJob: (id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule'>) => void;
+  onUpdateJob: (id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'archiveRetention'>) => void;
   onDeleteJob: (id: string) => void;
   canRunBackups: boolean;
 }
@@ -23,6 +23,11 @@ const scheduleLabels: Record<string, string> = {
 };
 
 const dayNames = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
+const modeLabels: Record<BackupMode, string> = {
+  sync: 'Обычная синхронизация',
+  history: 'Синхронизация + история',
+  archive: 'Архивное резервирование',
+};
 
 export const JobsPage: React.FC<JobsPageProps> = ({
   jobs, onToggleJob, onRunJob, onDryRunJob, onStopJob, onAddJob, onUpdateJob, onDeleteJob, canRunBackups,
@@ -38,6 +43,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
   const [newJob, setNewJob] = useState<Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>>({
     name: '',
     sourcePath: '',
+    mode: 'sync',
     enabled: true,
     schedule: { type: 'daily', time: '03:00', dayOfWeek: 1 },
   });
@@ -66,13 +72,21 @@ export const JobsPage: React.FC<JobsPageProps> = ({
       else onAddJob(newJob);
       setShowAddForm(false);
       setEditingId(null);
-      setNewJob({ name: '', sourcePath: '', enabled: true, schedule: { type: 'daily', time: '03:00', dayOfWeek: 1 } });
+      setNewJob({ name: '', sourcePath: '', mode: 'sync', enabled: true, schedule: { type: 'daily', time: '03:00', dayOfWeek: 1 } });
     }
   };
 
   const editJob = (job: BackupJob) => {
     setEditingId(job.id);
-    setNewJob({ name: job.name, sourcePath: job.sourcePath, enabled: job.enabled, schedule: { ...job.schedule } });
+    setNewJob({
+      name: job.name,
+      sourcePath: job.sourcePath,
+      mode: job.mode || 'sync',
+      historyRetention: job.historyRetention ?? 10,
+      archiveRetention: job.archiveRetention ?? 1,
+      enabled: job.enabled,
+      schedule: { ...job.schedule },
+    });
     setShowAddForm(true);
   };
 
@@ -96,7 +110,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800">Задания синхронизации</h2>
+          <h2 className="text-2xl font-bold text-slate-800">Задания резервного копирования</h2>
           <p className="text-slate-500 text-sm mt-1">Управление локальными и удалёнными каталогами</p>
         </div>
         <button
@@ -104,7 +118,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
             if (showAddForm) closeForm();
             else {
               setEditingId(null);
-              setNewJob({ name: '', sourcePath: '', enabled: true, schedule: { type: 'daily', time: '03:00', dayOfWeek: 1 } });
+              setNewJob({ name: '', sourcePath: '', mode: 'sync', enabled: true, schedule: { type: 'daily', time: '03:00', dayOfWeek: 1 } });
               setShowAddForm(true);
             }
           }}
@@ -150,6 +164,26 @@ export const JobsPage: React.FC<JobsPageProps> = ({
               </div>
             </div>
             <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Режим</label>
+              <select
+                value={newJob.mode}
+                onChange={event => {
+                  const mode = event.target.value as BackupMode;
+                  setNewJob(current => ({
+                    ...current,
+                    mode,
+                    ...(mode === 'history' ? { historyRetention: current.historyRetention ?? 10 } : {}),
+                    ...(mode === 'archive' ? { archiveRetention: current.archiveRetention ?? 1 } : {}),
+                  }));
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+              >
+                <option value="sync">Обычная синхронизация</option>
+                <option value="history">Синхронизация + история</option>
+                <option value="archive">Архивное резервирование</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Расписание</label>
               <select
                 value={newJob.schedule.type}
@@ -183,7 +217,42 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                 </select>
               </div>
             )}
+            {newJob.mode === 'history' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Количество снимков истории (1–100)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={1}
+                  value={newJob.historyRetention ?? 10}
+                  onChange={event => setNewJob({ ...newJob, historyRetention: Number(event.target.value) })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+              </div>
+            )}
+            {newJob.mode === 'archive' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Количество хранимых архивов (1–100)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={1}
+                  value={newJob.archiveRetention ?? 1}
+                  onChange={event => setNewJob({ ...newJob, archiveRetention: Number(event.target.value) })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+              </div>
+            )}
           </div>
+          <p className="mt-3 text-xs text-slate-500">
+            {newJob.mode === 'history'
+              ? 'После каждой успешной синхронизации на SMB сохраняется снимок текущей копии; он доступен во вкладке «Восстановление».'
+              : newJob.mode === 'archive'
+                ? 'Задание архивирует исходный каталог целиком, включая скрытые файлы. Общие маски исключения не применяются; зеркало не создаётся.'
+                : 'Содержимое исходного каталога синхронизируется с SMB.'}
+          </p>
           <div className="flex gap-2 mt-4">
             <button onClick={handleSave} className="px-4 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700">
               Сохранить
@@ -226,6 +295,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                   </div>
                   <p className="text-sm text-slate-500 font-mono mt-0.5">{job.sourcePath}</p>
                   <div className="flex items-center gap-4 mt-2">
+                    <span className="text-xs text-blue-700">{modeLabels[job.mode || 'sync']}</span>
                     <span className="text-xs text-slate-400">
                       <i className="fa-regular fa-clock mr-1"></i>
                       {scheduleLabels[job.schedule.type]} {job.schedule.time ? `в ${job.schedule.time}` : ''}

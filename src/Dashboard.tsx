@@ -1,6 +1,18 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { BackupJob, LogEntry, SMBConfig } from './types';
-import { formatTimestamp } from './api';
+import { api, formatTimestamp, SmbSpace } from './api';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`;
+  const units = ['КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ'];
+  let value = bytes;
+  let unitIndex = -1;
+  do {
+    value /= 1024;
+    unitIndex += 1;
+  } while (value >= 1024 && unitIndex < units.length - 1);
+  return `${value.toFixed(1)} ${units[unitIndex]}`;
+}
 
 interface DashboardProps {
   jobs: BackupJob[];
@@ -11,6 +23,40 @@ interface DashboardProps {
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ jobs, logs, smbConfig, onRunJob, canRunBackups }) => {
+  const [smbSpace, setSmbSpace] = useState<SmbSpace | null>(null);
+  const [smbSpaceLoading, setSmbSpaceLoading] = useState(true);
+  const [smbSpaceError, setSmbSpaceError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    setSmbSpaceLoading(true);
+    const refreshSpace = async () => {
+      try {
+        const space = await api.getSmbSpace();
+        if (active) {
+          setSmbSpace(space);
+          setSmbSpaceError('');
+        }
+      } catch (error) {
+        if (active) {
+          setSmbSpace(null);
+          setSmbSpaceError(error instanceof Error ? error.message : 'Не удалось получить сведения о месте на SMB.');
+        }
+      } finally {
+        if (active) {
+          setSmbSpaceLoading(false);
+          timer = window.setTimeout(() => void refreshSpace(), 30_000);
+        }
+      }
+    };
+    void refreshSpace();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [smbConfig.server, smbConfig.share, smbConfig.mountPoint]);
+
   const totalSize = jobs.reduce((acc, job) => {
     const num = parseFloat(job.size);
     if (!Number.isFinite(num)) return acc;
@@ -105,6 +151,22 @@ export const Dashboard: React.FC<DashboardProps> = ({ jobs, logs, smbConfig, onR
               <p className="text-xs text-slate-500">Ресурс: <span className="text-slate-700 font-mono">{smbConfig.share}</span></p>
               <p className="text-xs text-slate-500">Точка монтирования: <span className="text-slate-700 font-mono">{smbConfig.mountPoint}</span></p>
               <p className="text-xs text-slate-500">Пользователь: <span className="text-slate-700 font-mono">{smbConfig.username}</span></p>
+            </div>
+            <div className="border-t border-slate-100 pt-3">
+              <p className="text-xs font-medium text-slate-600 mb-2">Место на SMB</p>
+              {smbSpaceLoading ? (
+                <p className="text-xs text-slate-500">Получение сведений…</p>
+              ) : smbSpaceError ? (
+                <p className="text-xs text-red-700">{smbSpaceError}</p>
+              ) : !smbSpace?.available ? (
+                <p className="text-xs text-slate-500">SMB не смонтирован; сведения о месте недоступны.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  <p className="text-xs text-slate-500">Всего: <span className="font-medium text-slate-700">{formatBytes(smbSpace.totalBytes)}</span></p>
+                  <p className="text-xs text-slate-500">Занято: <span className="font-medium text-slate-700">{formatBytes(smbSpace.usedBytes)}</span></p>
+                  <p className="text-xs text-slate-500">Свободно: <span className="font-medium text-slate-700">{formatBytes(smbSpace.freeBytes)}</span></p>
+                </div>
+              )}
             </div>
           </div>
         </div>

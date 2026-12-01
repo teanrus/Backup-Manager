@@ -6,8 +6,6 @@ export interface BackupSettings {
   verbose: boolean;
   inPlace: boolean;
   deleteDelay: boolean;
-  createArchive: boolean;
-  archiveRetention: number;
   excludeLargeFiles: boolean;
   maxFileSizeMB: number;
   excludePatterns: string[];
@@ -51,6 +49,10 @@ export interface UpdateInstallStatus {
   startedAt?: string;
   completedAt?: string;
 }
+
+export type SmbSpace =
+  | { available: false }
+  | { available: true; totalBytes: number; usedBytes: number; freeBytes: number };
 
 export interface RecoveryEntry {
   name: string;
@@ -103,13 +105,14 @@ export const api = {
   checkForUpdate: () => request<UpdateInfo>('/api/updates'),
   installUpdate: () => request<UpdateInstallStatus>('/api/updates/install', { method: 'POST' }),
   getUpdateStatus: () => request<UpdateInstallStatus>('/api/updates/status'),
+  getSmbSpace: () => request<SmbSpace>('/api/smb/space'),
   getLocalDirectories: (directoryPath: string) =>
     request<{ path: string; directories: LocalDirectory[] }>(
       `/api/directories?path=${encodeURIComponent(directoryPath)}`,
     ),
   addJob: (job: Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>) =>
     request<BackupJob>('/api/jobs', { method: 'POST', body: JSON.stringify(job) }),
-  updateJob: (id: string, changes: Partial<Pick<BackupJob, 'enabled' | 'schedule' | 'name' | 'sourcePath'>>) =>
+  updateJob: (id: string, changes: Partial<Pick<BackupJob, 'enabled' | 'schedule' | 'name' | 'sourcePath' | 'mode' | 'historyRetention' | 'archiveRetention'>>) =>
     request<BackupJob>(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   deleteJob: (id: string) =>
     request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),

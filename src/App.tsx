@@ -17,7 +17,7 @@ const emptyState: AppState = {
   smbConfig: { server: '', share: '', username: '', password: '', domain: 'WORKGROUP', mountPoint: '/mnt/backup', connected: false },
   settings: {
     compression: true, deleteExtra: false, verbose: false, inPlace: false, deleteDelay: false,
-    createArchive: false, archiveRetention: 1, excludeLargeFiles: false, maxFileSizeMB: 50, excludePatterns: [],
+    excludeLargeFiles: false, maxFileSizeMB: 50, excludePatterns: [],
     bandwidthLimit: 0, retries: 3,
     notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
   },
@@ -81,7 +81,7 @@ function App() {
     void perform(() => api.addJob(job));
   }, [perform]);
 
-  const handleUpdateJob = useCallback((id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule'>) => {
+  const handleUpdateJob = useCallback((id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'archiveRetention'>) => {
     void perform(() => api.updateJob(id, job));
   }, [perform]);
 

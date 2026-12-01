@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ const statePath = path.join(dataDir, 'state.json');
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const apiTokenPath = process.env.BACKUP_MANAGER_API_TOKEN_FILE;
 const maxRequestBytes = 1024 * 1024;
-const stateSchemaVersion = 1;
+const stateSchemaVersion = 2;
 const defaultExcludePatterns = [
   '.*',
   '/thinclient_drives/***',
@@ -61,8 +61,6 @@ const defaultState = () => ({
     verbose: false,
     inPlace: false,
     deleteDelay: false,
-    createArchive: false,
-    archiveRetention: 1,
     excludeLargeFiles: false,
     maxFileSizeMB: 50,
     excludePatterns: [...defaultExcludePatterns],
@@ -94,11 +92,37 @@ async function loadState() {
       smbConfig: { ...defaults.smbConfig, ...saved.smbConfig },
       settings: { ...defaults.settings, ...saved.settings },
     };
+    const legacyArchiveEnabled = saved.settings?.createArchive === true;
+    const legacyArchiveRetention = Number.isInteger(saved.settings?.archiveRetention) &&
+      saved.settings.archiveRetention >= 1 && saved.settings.archiveRetention <= 100
+      ? saved.settings.archiveRetention
+      : 1;
+    delete loadedState.settings.createArchive;
+    delete loadedState.settings.archiveRetention;
     if ((saved.schemaVersion || 0) < stateSchemaVersion) {
       const patterns = Array.isArray(loadedState.settings.excludePatterns)
         ? loadedState.settings.excludePatterns
         : defaults.settings.excludePatterns;
       loadedState.settings.excludePatterns = [...new Set([...patterns, '*.desktop'])];
+      const originalJobs = [...loadedState.jobs];
+      for (const job of originalJobs) {
+        job.mode ||= 'sync';
+        if (legacyArchiveEnabled && job.mode === 'sync') {
+          loadedState.jobs.push({
+            id: randomUUID(),
+            name: `${job.name} — архив`,
+            sourcePath: job.sourcePath,
+            enabled: job.enabled,
+            schedule: structuredClone(job.schedule),
+            mode: 'archive',
+            archiveRetention: legacyArchiveRetention,
+            size: '—',
+            filesCount: 0,
+            lastRun: null,
+            lastStatus: 'never',
+          });
+        }
+      }
       loadedState.schemaVersion = stateSchemaVersion;
       stateNeedsMigration = true;
     }
@@ -247,6 +271,25 @@ function validateSchedule(schedule) {
     throw error;
   }
   return structuredClone(schedule);
+}
+
+function validateJobMode(mode) {
+  if (!['sync', 'history', 'archive'].includes(mode)) {
+    const error = new Error('Выберите режим задания: синхронизация, история или архивирование.');
+    error.status = 400;
+    throw error;
+  }
+  return mode;
+}
+
+function validateRetention(value, field, fallback = 10) {
+  const retention = value === undefined ? fallback : Number(value);
+  if (!Number.isInteger(retention) || retention < 1 || retention > 100) {
+    const error = new Error(`Количество хранимых ${field} должно быть целым числом от 1 до 100.`);
+    error.status = 400;
+    throw error;
+  }
+  return retention;
 }
 
 function runCommand(command, args, options = {}) {
@@ -478,9 +521,47 @@ async function executeBackup({ jobId, dryRun, previousStatus }) {
     if (!sourceStats.isDirectory()) throw new Error(`Источник не является каталогом: ${sourcePath}`);
     assertSeparatePaths(sourcePath, path.resolve(state.smbConfig.mountPoint));
     const mountPoint = await mountShare(sourcePath);
-    const destination = path.join(mountPoint, safeDirectoryName(os.hostname()), safeDirectoryName(job.name));
-    if (!dryRun) await mkdir(destination, { recursive: true });
+    const machineRoot = path.join(mountPoint, safeDirectoryName(os.hostname()));
     const settings = state.settings;
+
+    if (job.mode === 'archive') {
+      if (dryRun) {
+        await runCommand('tar', ['-czf', os.devNull, '-C', sourcePath, '.'], { jobId });
+        await addLog('success', 'Проверка архивного задания завершена без сохранения архива.', job.name);
+        job.lastStatus = previousStatus;
+        return;
+      }
+
+      job.progressMessage = 'Создание архива…';
+      const archiveDirectory = path.join(
+        machineRoot,
+        'archives',
+        `${safeDirectoryName(job.name)}-${job.id.slice(0, 8)}`,
+      );
+      const archiveResult = await createArchive(
+        sourcePath,
+        archiveDirectory,
+        'backup',
+        job.archiveRetention || 1,
+        jobId,
+      );
+      job.lastStatus = archiveResult.skipped ? 'error' : 'success';
+      job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
+      await saveState();
+      if (archiveResult.skipped) {
+        const changedFiles = archiveResult.changedFiles || [];
+        const filesMessage = changedFiles.length
+          ? ` Изменявшиеся файлы: ${changedFiles.slice(0, 5).join(', ')}${changedFiles.length > 5 ? ` и ещё ${changedFiles.length - 5}` : ''}.`
+          : '';
+        await addLog('warning', `Архив не создан: файлы менялись во время архивирования. Предыдущие архивы сохранены.${filesMessage}`, job.name);
+      } else {
+        await addLog('success', 'Архивное резервирование завершено.', job.name);
+      }
+      return;
+    }
+
+    const destination = path.join(machineRoot, safeDirectoryName(job.name));
+    if (!dryRun) await mkdir(destination, { recursive: true });
     const args = [
       '-a',
       '--no-links',
@@ -542,28 +623,36 @@ async function executeBackup({ jobId, dryRun, previousStatus }) {
       const bytes = Number(totalBytes);
       job.size = bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} ГБ` : `${(bytes / 1024 ** 2).toFixed(1)} МБ`;
     }
-    let archiveSkipped = false;
-    let archiveChangedFiles = [];
-    if (settings.createArchive) {
-      job.progressMessage = 'Создание архива…';
-      const archiveRoot = path.join(mountPoint, safeDirectoryName(os.hostname()), 'archives');
-      const archivePrefix = safeDirectoryName(job.name);
-      const archiveResult = await createArchive(path.join(mountPoint, safeDirectoryName(os.hostname()), safeDirectoryName(job.name)),
-        archiveRoot, archivePrefix, settings.archiveRetention, jobId);
-      archiveSkipped = archiveResult.skipped;
-      archiveChangedFiles = archiveResult.changedFiles || [];
+    let historySnapshotSkipped = false;
+    let historyChangedFiles = [];
+    if (job.mode === 'history') {
+      job.progressMessage = 'Создание снимка истории…';
+      const historyDirectory = path.join(
+        machineRoot,
+        'history',
+        `${safeDirectoryName(job.name)}-${job.id.slice(0, 8)}`,
+      );
+      const snapshotResult = await createArchive(
+        destination,
+        historyDirectory,
+        'snapshot',
+        job.historyRetention || 10,
+        jobId,
+      );
+      historySnapshotSkipped = snapshotResult.skipped;
+      historyChangedFiles = snapshotResult.changedFiles || [];
     }
-    job.lastStatus = 'success';
+    job.lastStatus = historySnapshotSkipped ? 'error' : 'success';
     job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
     await saveState();
     const stats = result?.match(/Number of files:.*|Total file size:.*|sent .* bytes.*received .*/g)?.join(' · ');
-    if (archiveSkipped) {
-      const filesMessage = archiveChangedFiles.length
-        ? ` Изменявшиеся файлы: ${archiveChangedFiles.slice(0, 5).join(', ')}${archiveChangedFiles.length > 5 ? ` и ещё ${archiveChangedFiles.length - 5}` : ''}.`
+    if (historySnapshotSkipped) {
+      const filesMessage = historyChangedFiles.length
+        ? ` Изменявшиеся файлы: ${historyChangedFiles.slice(0, 5).join(', ')}${historyChangedFiles.length > 5 ? ` и ещё ${historyChangedFiles.length - 5}` : ''}.`
         : '';
-      await addLog('warning', `Синхронизация завершена, но архив не создан: файлы изменялись во время архивирования. Предыдущие архивы сохранены.${filesMessage}${stats ? ` ${stats}` : ''}`, job.name);
+      await addLog('warning', `Синхронизация завершена, но снимок истории не создан: файлы менялись во время архивирования. Предыдущие снимки сохранены.${filesMessage}${stats ? ` ${stats}` : ''}`, job.name);
     } else {
-      await addLog('success', `Синхронизация завершена.${settings.createArchive ? ' Архив создан.' : ''}${stats ? ` ${stats}` : ''}`, job.name);
+      await addLog('success', `Синхронизация завершена.${job.mode === 'history' ? ' Снимок истории создан.' : ''}${stats ? ` ${stats}` : ''}`, job.name);
     }
   } catch (error) {
     cancelled = cancelledJobs.has(jobId);
@@ -573,7 +662,8 @@ async function executeBackup({ jobId, dryRun, previousStatus }) {
     } else {
       job.lastStatus = dryRun ? previousStatus : 'error';
       if (!dryRun) job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
-      await addLog('error', `Ошибка синхронизации: ${error.message}`, job.name);
+      const operation = job.mode === 'archive' ? 'архивного резервирования' : 'синхронизации';
+      await addLog('error', `Ошибка ${operation}: ${error.message}`, job.name);
     }
   } finally {
     job.progress = null;
@@ -815,17 +905,21 @@ async function handleRequest(request, response) {
 
     if (request.method === 'POST' && url.pathname === '/api/jobs') {
       const body = await readJson(request);
+      const mode = validateJobMode(body.mode ?? 'sync');
       const job = {
         id: randomUUID(),
         name: requireString(body.name, 'название', 100),
         sourcePath: requireString(body.sourcePath, 'путь к каталогу', 1024),
         enabled: Boolean(body.enabled),
         schedule: validateSchedule(body.schedule),
+        mode,
         size: '—',
         filesCount: 0,
         lastRun: null,
         lastStatus: 'never',
       };
+      if (mode === 'history') job.historyRetention = validateRetention(body.historyRetention, 'снимков истории');
+      if (mode === 'archive') job.archiveRetention = validateRetention(body.archiveRetention, 'архивов', 1);
       if (!path.isAbsolute(job.sourcePath)) {
         const error = new Error('Путь к исходному каталогу должен быть абсолютным.');
         error.status = 400;
@@ -844,6 +938,7 @@ async function handleRequest(request, response) {
       if (request.method === 'PATCH') {
         if (runningJobs.has(job.id)) return sendJson(response, 409, { error: 'Нельзя редактировать задание во время выполнения.' });
         const body = await readJson(request);
+        const mode = 'mode' in body ? validateJobMode(body.mode) : job.mode || 'sync';
         if ('enabled' in body) job.enabled = Boolean(body.enabled);
         if ('schedule' in body) job.schedule = validateSchedule(body.schedule);
         if ('name' in body) job.name = requireString(body.name, 'название', 100);
@@ -855,6 +950,17 @@ async function handleRequest(request, response) {
             throw error;
           }
           job.sourcePath = sourcePath;
+        }
+        job.mode = mode;
+        if (mode === 'history' && ('historyRetention' in body || !job.historyRetention)) {
+          job.historyRetention = validateRetention(body.historyRetention ?? job.historyRetention, 'снимков истории');
+        } else if (mode !== 'history') {
+          delete job.historyRetention;
+        }
+        if (mode === 'archive' && ('archiveRetention' in body || !job.archiveRetention)) {
+          job.archiveRetention = validateRetention(body.archiveRetention ?? job.archiveRetention, 'архивов', 1);
+        } else if (mode !== 'archive') {
+          delete job.archiveRetention;
         }
         await saveState();
         await addLog('info', `Обновлено задание «${job.name}».`);
@@ -989,6 +1095,27 @@ async function handleRequest(request, response) {
       return sendJson(response, 200, { connected: true });
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/smb/space') {
+      const { server: smbServer, share, mountPoint } = state.smbConfig;
+      if (!smbServer || !share || !mountPoint) {
+        return sendJson(response, 200, { available: false });
+      }
+      const mount = spawnSync('findmnt', ['-n', '-o', 'SOURCE', '--mountpoint', mountPoint], { encoding: 'utf8' });
+      if (mount.error) throw new Error(`Не удалось проверить точку монтирования SMB: ${mount.error.message}`);
+      if (mount.status !== 0 || mount.stdout.trim() !== `//${smbServer}/${share}`) {
+        return sendJson(response, 200, { available: false });
+      }
+      const filesystem = await statfs(mountPoint);
+      const totalBytes = filesystem.blocks * filesystem.bsize;
+      const freeBytes = filesystem.bavail * filesystem.bsize;
+      return sendJson(response, 200, {
+        available: true,
+        totalBytes,
+        usedBytes: Math.max(0, totalBytes - freeBytes),
+        freeBytes,
+      });
+    }
+
     if (request.method === 'PUT' && url.pathname === '/api/settings') {
       const body = await readJson(request);
       const requestedExcludePatterns = body.excludePatterns === undefined
@@ -1007,8 +1134,6 @@ async function handleRequest(request, response) {
         verbose: Boolean(body.verbose),
         inPlace: Boolean(body.inPlace),
         deleteDelay: Boolean(body.deleteDelay),
-        createArchive: Boolean(body.createArchive),
-        archiveRetention: body.archiveRetention === undefined ? 1 : Number(body.archiveRetention),
         excludeLargeFiles: Boolean(body.excludeLargeFiles),
         maxFileSizeMB: body.maxFileSizeMB === undefined ? 50 : Number(body.maxFileSizeMB),
         excludePatterns: requestedExcludePatterns.map(pattern => pattern.trim()).filter(Boolean),
@@ -1022,7 +1147,6 @@ async function handleRequest(request, response) {
       };
       if (      !Number.isSafeInteger(settings.bandwidthLimit) || settings.bandwidthLimit < 0 || settings.bandwidthLimit > 1000000 ||
           !Number.isInteger(settings.retries) || settings.retries < 1 || settings.retries > 10 ||
-      !Number.isInteger(settings.archiveRetention) || settings.archiveRetention < 1 || settings.archiveRetention > 100 ||
       !Number.isInteger(settings.maxFileSizeMB) || settings.maxFileSizeMB < 1 || settings.maxFileSizeMB > 1000000 ||
       !Number.isInteger(settings.logRetention) || settings.logRetention < 1 || settings.logRetention > 3650 ||
           !Number.isInteger(settings.parallelJobs) || settings.parallelJobs !== 1) {
