@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
@@ -13,6 +13,8 @@ const statePath = path.join(dataDir, 'state.json');
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const apiTokenPath = process.env.BACKUP_MANAGER_API_TOKEN_FILE;
 const maxRequestBytes = 1024 * 1024;
+const massDeletionThresholdPercent = 20;
+const maxDeletionPreviewItems = 1000;
 const stateSchemaVersion = 2;
 const defaultExcludePatterns = [
   '.*',
@@ -164,6 +166,16 @@ function publicState() {
   delete publicData.schemaVersion;
   return {
     ...publicData,
+    jobs: state.jobs.map(job => {
+      if (!job.pendingDeletionApproval) return job;
+      const {
+        token, deletionCount, deletionFileCount, destinationFileCount, percentage, paths, omittedCount,
+      } = job.pendingDeletionApproval;
+      const pendingDeletionApproval = {
+        token, deletionCount, deletionFileCount, destinationFileCount, percentage, paths, omittedCount,
+      };
+      return { ...job, pendingDeletionApproval };
+    }),
     smbConfig: {
       ...state.smbConfig,
       password: '',
@@ -427,7 +439,7 @@ async function mountShare(sourcePath) {
   }
 }
 
-async function runBackup(jobId, dryRun = false) {
+async function runBackup(jobId, dryRun = false, manual = true, approvalPlan = null) {
   const job = state.jobs.find(item => item.id === jobId);
   if (!job) {
     const error = new Error('Задание не найдено.');
@@ -445,6 +457,16 @@ async function runBackup(jobId, dryRun = false) {
     error.status = 409;
     throw error;
   }
+  if (job.pendingDeletionApproval && job.pendingDeletionApproval.token !== approvalPlan?.token) {
+    const error = new Error('Для этого задания ожидается подтверждение массового удаления.');
+    error.status = 409;
+    throw error;
+  }
+  if (approvalPlan && job.pendingDeletionApproval?.token !== approvalPlan.token) {
+    const error = new Error('Подтверждение удаления устарело. Запустите проверку ещё раз.');
+    error.status = 409;
+    throw error;
+  }
   if (process.platform !== 'linux') {
     const error = new Error('Запуск резервного копирования сейчас поддерживается только в Linux.');
     error.status = 501;
@@ -456,7 +478,7 @@ async function runBackup(jobId, dryRun = false) {
     throw error;
   }
 
-  const previousStatus = job.lastStatus;
+  const previousStatus = approvalPlan?.previousStatus || job.lastStatus;
   runningJobs.add(jobId);
   cancelledJobs.delete(jobId);
   try {
@@ -465,9 +487,10 @@ async function runBackup(jobId, dryRun = false) {
     if (!sourceStats.isDirectory()) throw new Error(`Источник не является каталогом: ${sourcePath}`);
     assertSeparatePaths(sourcePath, path.resolve(state.smbConfig.mountPoint));
     job.lastStatus = 'running';
+    job.pendingDeletionApproval = undefined;
     await saveState();
     await addLog('info', dryRun ? 'Проверка синхронизации запущена.' : 'Синхронизация запущена.', job.name);
-    pendingJobs.push({ jobId, dryRun, previousStatus });
+    pendingJobs.push({ jobId, dryRun, previousStatus, manual, approvalPlan });
   } catch (error) {
     runningJobs.delete(jobId);
     job.lastStatus = previousStatus;
@@ -511,7 +534,81 @@ async function createArchive(destination, archiveDirectory, archivePrefix, reten
   return { skipped: false };
 }
 
-async function executeBackup({ jobId, dryRun, previousStatus }) {
+function createDeletionCollector() {
+  let pendingText = '';
+  let deletionCount = 0;
+  let deletionFileCount = 0;
+  const paths = [];
+  const hash = createHash('sha256');
+
+  const processLine = line => {
+    const match = line.match(/^\*deleting\s+(.*)$/);
+    if (!match) return;
+    const deletedPath = match[1];
+    deletionCount += 1;
+    if (!deletedPath.endsWith('/')) deletionFileCount += 1;
+    hash.update(`${deletedPath}\n`);
+    if (paths.length < maxDeletionPreviewItems) paths.push(deletedPath);
+  };
+
+  return {
+    push(chunk) {
+      const lines = `${pendingText}${chunk}`.split(/\r?\n/);
+      pendingText = lines.pop() || '';
+      lines.forEach(processLine);
+    },
+    finish() {
+      if (pendingText) processLine(pendingText);
+      return {
+        deletionCount,
+        deletionFileCount,
+        paths,
+        omittedCount: Math.max(0, deletionCount - paths.length),
+        fingerprint: hash.digest('hex'),
+      };
+    },
+  };
+}
+
+async function countDestinationFiles(directory) {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return 0;
+    throw error;
+  }
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.isDirectory()) count += await countDestinationFiles(path.join(directory, entry.name));
+    else if (entry.isFile() || entry.isSymbolicLink()) count += 1;
+  }
+  return count;
+}
+
+function deletionListMessage(deletions) {
+  if (!deletions.deletionCount) return '';
+  const listedPaths = deletions.paths.join('\n');
+  const omittedMessage = deletions.omittedCount
+    ? `\n… и ещё ${deletions.omittedCount} записей.`
+    : '';
+  return `\n${listedPaths}${omittedMessage}`;
+}
+
+function deletionPercentage(deletionFileCount, destinationFileCount) {
+  if (destinationFileCount === 0) return deletionFileCount === 0 ? 0 : 100;
+  return deletionFileCount / destinationFileCount * 100;
+}
+
+function getDeletedFileCount(output) {
+  const statistics = output.match(/Number of deleted files:\s*[\d,]+\s*\(([^)]*)\)/)?.[1];
+  if (!statistics) return null;
+  const fileCounts = [...statistics.matchAll(/(?:reg|link):\s*([\d,]+)/g)]
+    .map(match => Number(match[1].replaceAll(',', '')));
+  return fileCounts.length ? fileCounts.reduce((total, count) => total + count, 0) : 0;
+}
+
+async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPlan }) {
   const job = state.jobs.find(item => item.id === jobId);
   if (!job) return;
   let cancelled = false;
@@ -562,7 +659,7 @@ async function executeBackup({ jobId, dryRun, previousStatus }) {
 
     const destination = path.join(machineRoot, safeDirectoryName(job.name));
     if (!dryRun) await mkdir(destination, { recursive: true });
-    const args = [
+    const baseArgs = [
       '-a',
       '--no-links',
       '--no-devices',
@@ -570,23 +667,103 @@ async function executeBackup({ jobId, dryRun, previousStatus }) {
       '--one-file-system',
       '--stats',
     ];
-    args.push(...settings.excludePatterns.map(pattern => `--exclude=${pattern}`));
-    if (settings.excludeLargeFiles) args.push(`--max-size=${settings.maxFileSizeMB}MB`);
-    if (settings.compression) args.push('-z');
-    if (settings.verbose) args.push('-v');
-    if (settings.deleteExtra) args.push(settings.deleteDelay ? '--delete-delay' : '--delete');
-    if (settings.inPlace) args.push('--inplace');
-    if (dryRun) args.push('--dry-run', '--itemize-changes');
-    else args.push('--info=progress2');
-    if (settings.bandwidthLimit > 0) args.push(`--bwlimit=${settings.bandwidthLimit * 1000}`);
-    args.push(`${sourcePath}${path.sep}`, `${destination}${path.sep}`);
+    baseArgs.push(...settings.excludePatterns.map(pattern => `--exclude=${pattern}`));
+    if (settings.excludeLargeFiles) baseArgs.push(`--max-size=${settings.maxFileSizeMB}MB`);
+    if (settings.compression) baseArgs.push('-z');
+    if (settings.verbose) baseArgs.push('-v');
+    if (settings.inPlace) baseArgs.push('--inplace');
+    if (settings.bandwidthLimit > 0) baseArgs.push(`--bwlimit=${settings.bandwidthLimit * 1000}`);
+
+    const buildRsyncArgs = isDryRun => {
+      const args = [...baseArgs];
+      if (settings.deleteExtra) args.push(settings.deleteDelay ? '--delete-delay' : '--delete');
+      if (isDryRun) args.push('--dry-run', '--itemize-changes');
+      else {
+        args.push('--info=progress2');
+        if (settings.deleteExtra) args.push('--itemize-changes');
+      }
+      args.push(`${sourcePath}${path.sep}`, `${destination}${path.sep}`);
+      return args;
+    };
 
     let result;
     let progressOutput = '';
+    if (dryRun) {
+      const deletions = createDeletionCollector();
+      result = await runCommand('rsync', buildRsyncArgs(true), { jobId, onStdout: chunk => deletions.push(chunk) });
+      const deletionSummary = deletions.finish();
+      const report = deletionSummary.deletionCount
+        ? `Будут удалены:${deletionListMessage(deletionSummary)}`
+        : 'Проверка завершена. Файлов для удаления не обнаружено.';
+      await addLog(deletionSummary.deletionCount ? 'warning' : 'success', report, job.name);
+      job.lastStatus = previousStatus;
+      return;
+    }
+
+    if (settings.deleteExtra) {
+      const preflightDeletions = createDeletionCollector();
+      const preflightOutput = await runCommand('rsync', buildRsyncArgs(true), {
+        jobId,
+        onStdout: chunk => preflightDeletions.push(chunk),
+      });
+      const plannedDeletions = preflightDeletions.finish();
+      plannedDeletions.deletionFileCount =
+        getDeletedFileCount(preflightOutput) ?? plannedDeletions.deletionFileCount;
+      const destinationFileCount = await countDestinationFiles(destination);
+      const percentage = deletionPercentage(plannedDeletions.deletionFileCount, destinationFileCount);
+      const massDeletion = percentage > massDeletionThresholdPercent;
+
+      if (plannedDeletions.deletionCount > 0) {
+        const summary = `Предварительный план удаления: ${plannedDeletions.deletionFileCount} файлов из ${destinationFileCount} (${percentage.toFixed(1)}%).`;
+        if (massDeletion && !manual) {
+          job.lastStatus = 'cancelled';
+          job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
+          await saveState();
+          await addLog(
+            'warning',
+            `Запуск по расписанию автоматически отменён: планируемое удаление превышает порог ${massDeletionThresholdPercent}%. ${summary}${deletionListMessage(plannedDeletions)}`,
+            job.name,
+          );
+          return;
+        }
+
+        const approvedPlanMatches = approvalPlan &&
+          plannedDeletions.fingerprint === approvalPlan.fingerprint &&
+          destinationFileCount === approvalPlan.destinationFileCount;
+        if (massDeletion && !approvedPlanMatches) {
+          job.pendingDeletionApproval = {
+            token: randomUUID(),
+            deletionCount: plannedDeletions.deletionCount,
+            deletionFileCount: plannedDeletions.deletionFileCount,
+            destinationFileCount,
+            percentage,
+            paths: plannedDeletions.paths,
+            omittedCount: plannedDeletions.omittedCount,
+            fingerprint: plannedDeletions.fingerprint,
+            previousStatus,
+          };
+          job.lastStatus = 'awaitingConfirmation';
+          await saveState();
+          await addLog(
+            'warning',
+            `Синхронизация ожидает подтверждения массового удаления (порог более ${massDeletionThresholdPercent}%). ${summary}${deletionListMessage(plannedDeletions)}`,
+            job.name,
+          );
+          return;
+        }
+
+        await addLog('warning', `${summary}${deletionListMessage(plannedDeletions)}`, job.name);
+      }
+    }
+
+    if (cancelledJobs.has(jobId)) throw new Error('Задание остановлено.');
+    let actualDeletions;
     for (let attempt = 1; attempt <= settings.retries; attempt += 1) {
+      const deletionCollector = settings.deleteExtra ? createDeletionCollector() : null;
       try {
-        result = await runCommand('rsync', args, {
+        result = await runCommand('rsync', buildRsyncArgs(false), {
           jobId,
+          onStdout: chunk => deletionCollector?.push(chunk),
           onStderr: chunk => {
             progressOutput = `${progressOutput}${chunk}`.slice(-2000);
             const percentages = [...progressOutput.matchAll(/(\d{1,3})%/g)];
@@ -596,8 +773,21 @@ async function executeBackup({ jobId, dryRun, previousStatus }) {
             }
           },
         });
+        actualDeletions = deletionCollector?.finish();
+        if (actualDeletions) {
+          actualDeletions.deletionFileCount =
+            getDeletedFileCount(result) ?? actualDeletions.deletionFileCount;
+        }
         break;
       } catch (error) {
+        const failedAttemptDeletions = deletionCollector?.finish();
+        if (failedAttemptDeletions?.deletionCount) {
+          await addLog(
+            'warning',
+            `Во время неудачной попытки фактически удалено ${failedAttemptDeletions.deletionFileCount} файлов.${deletionListMessage(failedAttemptDeletions)}`,
+            job.name,
+          );
+        }
         if (cancelledJobs.has(jobId)) throw error;
         if (attempt === settings.retries) throw error;
         await addLog('warning', `Попытка ${attempt} завершилась ошибкой: ${error.message}`, job.name);
@@ -606,14 +796,12 @@ async function executeBackup({ jobId, dryRun, previousStatus }) {
     }
 
     if (cancelledJobs.has(jobId)) throw new Error('Задание остановлено.');
-    if (dryRun) {
-      const deletions = result.split(/\r?\n/).filter(line => line.includes('*deleting'));
-      const report = deletions.length
-        ? `Будут удалены:\n${deletions.join('\n')}`
-        : 'Проверка завершена. Файлов для удаления не обнаружено.';
-      await addLog(deletions.length ? 'warning' : 'success', report, job.name);
-      job.lastStatus = previousStatus;
-      return;
+    if (actualDeletions?.deletionCount) {
+      await addLog(
+        'warning',
+        `Фактически удалено ${actualDeletions.deletionFileCount} файлов.${deletionListMessage(actualDeletions)}`,
+        job.name,
+      );
     }
 
     const fileCount = result?.match(/Number of files:\s*([\d,]+)/)?.[1]?.replaceAll(',', '');
@@ -817,9 +1005,9 @@ setInterval(() => {
   const now = new Date();
   const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
   for (const job of state.jobs) {
-    if (scheduleIsDue(job, now) && scheduledRuns.get(job.id) !== minuteKey) {
+    if (scheduleIsDue(job, now) && !job.pendingDeletionApproval && scheduledRuns.get(job.id) !== minuteKey) {
       scheduledRuns.set(job.id, minuteKey);
-      void runBackup(job.id).catch(error => addLog('error', error.message, job.name));
+      void runBackup(job.id, false, false).catch(error => addLog('error', error.message, job.name));
     }
   }
 }, 15000).unref();
@@ -962,6 +1150,10 @@ async function handleRequest(request, response) {
         } else if (mode !== 'archive') {
           delete job.archiveRetention;
         }
+        if (job.pendingDeletionApproval) {
+          job.lastStatus = job.pendingDeletionApproval.previousStatus;
+          delete job.pendingDeletionApproval;
+        }
         await saveState();
         await addLog('info', `Обновлено задание «${job.name}».`);
         return sendJson(response, 200, job);
@@ -979,6 +1171,35 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && runRoute) {
       await runBackup(runRoute[1]);
       return sendJson(response, 202, { accepted: true });
+    }
+
+    const confirmDeletionRoute = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]+)\/confirm-deletion$/i);
+    if (request.method === 'POST' && confirmDeletionRoute) {
+      const job = state.jobs.find(item => item.id === confirmDeletionRoute[1]);
+      if (!job) return sendJson(response, 404, { error: 'Задание не найдено.' });
+      const body = await readJson(request);
+      const pendingApproval = job.pendingDeletionApproval;
+      if (!pendingApproval || body.token !== pendingApproval.token) {
+        return sendJson(response, 409, { error: 'Подтверждение удаления устарело. Запустите проверку ещё раз.' });
+      }
+      await runBackup(job.id, false, true, pendingApproval);
+      return sendJson(response, 202, { accepted: true });
+    }
+
+    const cancelDeletionRoute = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]+)\/cancel-deletion$/i);
+    if (request.method === 'POST' && cancelDeletionRoute) {
+      const job = state.jobs.find(item => item.id === cancelDeletionRoute[1]);
+      if (!job) return sendJson(response, 404, { error: 'Задание не найдено.' });
+      const body = await readJson(request);
+      const pendingApproval = job.pendingDeletionApproval;
+      if (!pendingApproval || body.token !== pendingApproval.token) {
+        return sendJson(response, 409, { error: 'Подтверждение удаления устарело.' });
+      }
+      job.lastStatus = pendingApproval.previousStatus;
+      delete job.pendingDeletionApproval;
+      await saveState();
+      await addLog('warning', 'Синхронизация отменена: пользователь отклонил массовое удаление.', job.name);
+      return sendJson(response, 200, { accepted: true });
     }
 
     const dryRunRoute = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]+)\/dry-run$/i);
@@ -1155,6 +1376,11 @@ async function handleRequest(request, response) {
         throw error;
       }
       state.settings = settings;
+      for (const job of state.jobs) {
+        if (!job.pendingDeletionApproval) continue;
+        job.lastStatus = job.pendingDeletionApproval.previousStatus;
+        delete job.pendingDeletionApproval;
+      }
       await saveState();
       await addLog('info', 'Сохранены общие настройки.');
       return sendJson(response, 200, state.settings);

@@ -70,8 +70,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
           {toggle(
             'Удалять лишние файлы в копии (--delete)',
             settings.deleteExtra,
-            () => update({ deleteExtra: !settings.deleteExtra, ...(settings.deleteExtra ? { deleteDelay: false } : {}) }),
-            'Файлы в копии, отсутствующие в источнике, будут удалены.',
+            () => {
+              if (!settings.deleteExtra && !window.confirm(
+                'Внимание: файлы в копии, отсутствующие в источнике, будут удаляться. При обнаружении удаления более 20% файлов задания будут приостановлены для подтверждения; задания по расписанию будут отменены.',
+              )) return;
+              update({ deleteExtra: !settings.deleteExtra, ...(settings.deleteExtra ? { deleteDelay: false } : {}) });
+            },
+            'Файлы в копии, отсутствующие в источнике, будут удалены. Если их больше 20% от копии, ручное задание потребует подтверждения, а запуск по расписанию будет отменён.',
           )}
           {toggle(
             'Отложить удаление (--delete-delay)',

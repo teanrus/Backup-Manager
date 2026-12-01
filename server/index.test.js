@@ -74,7 +74,35 @@ before(async () => {
   await writeFile(path.join(mockBinDir, 'mount.cifs'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(
     path.join(mockBinDir, 'rsync'),
-    '#!/bin/sh\nprintf "%s\\n" "$@" > "$RSYNC_ARGS_LOG"\nif [ -f "$RSYNC_WAIT_FLAG" ]; then exec sleep 30; fi\nif [ -f "$RSYNC_ERROR_FLAG" ]; then\n  printf \'rsync: [sender] open "locked.txt" failed: Permission denied (13)\\n\' >&2\n  i=0\n  while [ "$i" -lt 20000 ]; do\n    printf "verbose directory listing line %s\\n" "$i"\n    i=$((i + 1))\n  done\n  exit 23\nfi\nrestore=0\nprevious=\'\'\nsource_arg=\'\'\nfor arg in "$@"; do\n  if [ "$arg" = "--dry-run" ]; then printf "*deleting old-file.txt\\n"; fi\n  if [ "$arg" = "--no-links" ]; then restore=1; fi\n  source_arg=$previous\n  previous=$arg\ndone\n    if [ "$restore" -eq 1 ]; then\n  if [ -d "$source_arg" ]; then cp -a "$source_arg/." "$previous"; else cp -a "$source_arg" "$previous"; fi\nfi\nprintf " 50%%\\r" >&2\nprintf "Number of files: 1\\nTotal file size: 0 bytes\\n"\n',
+    `#!/bin/sh
+printf "%s\\n" "$@" > "$RSYNC_ARGS_LOG"
+if [ -f "$RSYNC_WAIT_FLAG" ]; then exec sleep 30; fi
+if [ -f "$RSYNC_ERROR_FLAG" ]; then
+  printf 'rsync: [sender] open "locked.txt" failed: Permission denied (13)\\n' >&2
+  i=0
+  while [ "$i" -lt 20000 ]; do
+    printf "verbose directory listing line %s\\n" "$i"
+    i=$((i + 1))
+  done
+  exit 23
+fi
+restore=0
+previous=''
+source_arg=''
+for arg in "$@"; do
+  if [ "$arg" = "--itemize-changes" ]; then
+    if [ -f "$RSYNC_CHANGED_DELETION_FLAG" ]; then printf "*deleting changed-file.txt\\n"; else printf "*deleting old-file.txt\\n"; fi
+  fi
+  if [ "$arg" = "--no-links" ]; then restore=1; fi
+  source_arg=$previous
+  previous=$arg
+done
+if [ "$restore" -eq 1 ]; then
+  if [ -d "$source_arg" ]; then cp -a "$source_arg/." "$previous"; else cp -a "$source_arg" "$previous"; fi
+fi
+printf " 50%%\\r" >&2
+printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
+`,
     { mode: 0o755 },
   );
   await writeFile(
@@ -98,6 +126,7 @@ before(async () => {
       BACKUP_MANAGER_PORT: String(address.port),
       BACKUP_MANAGER_API_TOKEN_FILE: tokenPath,
       RSYNC_ARGS_LOG: path.join(dataDir, 'rsync-args.txt'),
+      RSYNC_CHANGED_DELETION_FLAG: path.join(dataDir, 'rsync-changed-deletion'),
       RSYNC_ERROR_FLAG: path.join(dataDir, 'rsync-error'),
       RSYNC_WAIT_FLAG: path.join(dataDir, 'rsync-wait'),
       TAR_CHANGED_FLAG: path.join(dataDir, 'tar-changed'),
@@ -466,6 +495,168 @@ test('dry-run reports deletions and passes delete-delay to rsync', async () => {
   assert.ok(args.includes('--itemize-changes'));
   assert.ok(args.includes('--delete-delay'));
   assert.ok(args.includes('--max-size=25MB'));
+
+  await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      compression: false, deleteExtra: false, deleteDelay: false, verbose: false, inPlace: false,
+      excludeLargeFiles: true, maxFileSizeMB: 25,
+      excludePatterns: [], bandwidthLimit: 0, retries: 1,
+      notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
+    }),
+  });
+});
+
+test('mass deletions require manual confirmation and are rechecked before continuing', async () => {
+  const sourcePath = path.join(dataDir, 'mass-delete-source');
+  const destination = path.join(mockSmbMountPoint, os.hostname(), 'Mass delete');
+  await mkdir(sourcePath, { recursive: true });
+  await mkdir(destination, { recursive: true });
+  await Promise.all(['old-file.txt', 'keep-a.txt', 'keep-b.txt', 'keep-c.txt'].map(name =>
+    writeFile(path.join(destination, name), 'destination file'),
+  ));
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint: mockSmbMountPoint,
+    }),
+  });
+  await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      compression: false, deleteExtra: true, deleteDelay: true, verbose: false, inPlace: false,
+      excludeLargeFiles: false, maxFileSizeMB: 50,
+      excludePatterns: [], bandwidthLimit: 0, retries: 1,
+      notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
+    }),
+  });
+  const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Mass delete', sourcePath, enabled: false, schedule: { type: 'manual' } }),
+  });
+  const job = await jobResponse.json();
+  assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+
+  let state;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    if (state.jobs.find(item => item.id === job.id)?.lastStatus === 'awaitingConfirmation') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const pendingJob = state.jobs.find(item => item.id === job.id);
+  assert.equal(pendingJob.lastStatus, 'awaitingConfirmation');
+  assert.equal(pendingJob.pendingDeletionApproval.deletionFileCount, 1);
+  assert.equal(pendingJob.pendingDeletionApproval.destinationFileCount, 4);
+  assert.ok(pendingJob.pendingDeletionApproval.percentage > 20);
+  assert.ok(!('fingerprint' in pendingJob.pendingDeletionApproval));
+  assert.match(state.logs.find(log => log.jobName === job.name && log.message.includes('ожидает подтверждения')).message, /old-file\.txt/);
+
+  const changedDeletionFlag = path.join(dataDir, 'rsync-changed-deletion');
+  await writeFile(changedDeletionFlag, '');
+  const confirmResponse = await apiRequest(`${baseUrl}/api/jobs/${job.id}/confirm-deletion`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: pendingJob.pendingDeletionApproval.token }),
+  });
+  assert.equal(confirmResponse.status, 202);
+
+  let refreshedPendingJob;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    refreshedPendingJob = state.jobs.find(item => item.id === job.id);
+    if (refreshedPendingJob?.lastStatus === 'awaitingConfirmation') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(refreshedPendingJob.lastStatus, 'awaitingConfirmation');
+  assert.notEqual(refreshedPendingJob.pendingDeletionApproval.token, pendingJob.pendingDeletionApproval.token);
+  assert.ok(refreshedPendingJob.pendingDeletionApproval.paths.includes('changed-file.txt'));
+
+  const refreshedConfirmResponse = await apiRequest(`${baseUrl}/api/jobs/${job.id}/confirm-deletion`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: refreshedPendingJob.pendingDeletionApproval.token }),
+  });
+  assert.equal(refreshedConfirmResponse.status, 202);
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    if (state.jobs.find(item => item.id === job.id)?.lastStatus === 'success') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'success');
+  assert.match(state.logs.find(log => log.jobName === job.name && log.message.includes('Фактически удалено')).message, /changed-file\.txt/);
+  assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/confirm-deletion`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: refreshedPendingJob.pendingDeletionApproval.token }),
+  })).status, 409);
+  await rm(changedDeletionFlag, { force: true });
+
+  const cancelSource = path.join(dataDir, 'cancel-delete-source');
+  const cancelDestination = path.join(mockSmbMountPoint, os.hostname(), 'Cancel deletion');
+  await mkdir(cancelSource, { recursive: true });
+  await mkdir(cancelDestination, { recursive: true });
+  await writeFile(path.join(cancelDestination, 'old-file.txt'), 'destination file');
+  const cancelJobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Cancel deletion', sourcePath: cancelSource, enabled: false, schedule: { type: 'manual' } }),
+  });
+  const cancelJob = await cancelJobResponse.json();
+  await apiRequest(`${baseUrl}/api/jobs/${cancelJob.id}/run`, { method: 'POST' });
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    if (state.jobs.find(item => item.id === cancelJob.id)?.lastStatus === 'awaitingConfirmation') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const cancelPending = state.jobs.find(item => item.id === cancelJob.id).pendingDeletionApproval;
+  assert.ok(cancelPending);
+  assert.equal((await apiRequest(`${baseUrl}/api/jobs/${cancelJob.id}/cancel-deletion`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: cancelPending.token }),
+  })).status, 200);
+  state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+  const cancelledJob = state.jobs.find(item => item.id === cancelJob.id);
+  assert.equal(cancelledJob.lastStatus, 'never');
+  assert.equal(cancelledJob.pendingDeletionApproval, undefined);
+
+  const boundarySource = path.join(dataDir, 'boundary-delete-source');
+  const boundaryDestination = path.join(mockSmbMountPoint, os.hostname(), 'Boundary delete');
+  await mkdir(boundarySource, { recursive: true });
+  await mkdir(boundaryDestination, { recursive: true });
+  await Promise.all(['old-file.txt', 'keep-a.txt', 'keep-b.txt', 'keep-c.txt', 'keep-d.txt'].map(name =>
+    writeFile(path.join(boundaryDestination, name), 'destination file'),
+  ));
+  const boundaryJobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Boundary delete', sourcePath: boundarySource, enabled: false, schedule: { type: 'manual' } }),
+  });
+  const boundaryJob = await boundaryJobResponse.json();
+  await apiRequest(`${baseUrl}/api/jobs/${boundaryJob.id}/run`, { method: 'POST' });
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    if (state.jobs.find(item => item.id === boundaryJob.id)?.lastStatus === 'success') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(state.jobs.find(item => item.id === boundaryJob.id)?.lastStatus, 'success');
+  assert.equal(state.jobs.find(item => item.id === boundaryJob.id)?.pendingDeletionApproval, undefined);
+
+  await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      compression: false, deleteExtra: false, deleteDelay: false, verbose: false, inPlace: false,
+      excludeLargeFiles: false, maxFileSizeMB: 50,
+      excludePatterns: [], bandwidthLimit: 0, retries: 1,
+      notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
+    }),
+  });
 });
 
 test('stop terminates an active rsync job', async () => {

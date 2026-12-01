@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BackupJob, LogEntry, SMBConfig } from './types';
 import { api, formatTimestamp, SmbSpace } from './api';
+import { DeletionApprovalPanel } from './DeletionApprovalPanel';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} Б`;
@@ -19,10 +20,14 @@ interface DashboardProps {
   logs: LogEntry[];
   smbConfig: SMBConfig;
   onRunJob: (id: string) => void;
+  onConfirmDeletion: (id: string, token: string) => void;
+  onCancelDeletion: (id: string, token: string) => void;
   canRunBackups: boolean;
 }
 
-export const Dashboard: React.FC<DashboardProps> = ({ jobs, logs, smbConfig, onRunJob, canRunBackups }) => {
+export const Dashboard: React.FC<DashboardProps> = ({
+  jobs, logs, smbConfig, onRunJob, onConfirmDeletion, onCancelDeletion, canRunBackups,
+}) => {
   const [smbSpace, setSmbSpace] = useState<SmbSpace | null>(null);
   const [smbSpaceLoading, setSmbSpaceLoading] = useState(true);
   const [smbSpaceError, setSmbSpaceError] = useState('');
@@ -185,6 +190,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ jobs, logs, smbConfig, onR
                     job.lastStatus === 'success' ? 'bg-green-500' :
                     job.lastStatus === 'error' ? 'bg-red-500' :
                     job.lastStatus === 'running' ? 'bg-blue-500 animate-pulse' :
+                    job.lastStatus === 'awaitingConfirmation' ? 'bg-amber-500' :
                     'bg-slate-300'
                   }`}></div>
                   <div>
@@ -204,13 +210,26 @@ export const Dashboard: React.FC<DashboardProps> = ({ jobs, logs, smbConfig, onR
                         </div>
                       </div>
                     )}
+                    {job.pendingDeletionApproval && (
+                      <DeletionApprovalPanel
+                        approval={job.pendingDeletionApproval}
+                        onConfirm={() => {
+                          const token = job.pendingDeletionApproval?.token;
+                          if (token) onConfirmDeletion(job.id, token);
+                        }}
+                        onCancel={() => {
+                          const token = job.pendingDeletionApproval?.token;
+                          if (token) onCancelDeletion(job.id, token);
+                        }}
+                      />
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="text-xs text-slate-500">{job.size}</span>
                   <button
                     onClick={() => onRunJob(job.id)}
-                    disabled={!canRunBackups || job.lastStatus === 'running'}
+                    disabled={!canRunBackups || job.lastStatus === 'running' || job.lastStatus === 'awaitingConfirmation'}
                     title={!canRunBackups ? 'Запуск синхронизации поддерживается в Linux' : undefined}
                     className="px-3 py-1.5 bg-blue-600 text-white text-xs rounded-lg hover:bg-blue-700 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                   >

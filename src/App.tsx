@@ -64,6 +64,14 @@ function App() {
     void perform(() => api.runJob(id));
   }, [perform]);
 
+  const handleConfirmDeletion = useCallback((id: string, token: string) => {
+    void perform(() => api.confirmDeletion(id, token));
+  }, [perform]);
+
+  const handleCancelDeletion = useCallback((id: string, token: string) => {
+    void perform(() => api.cancelDeletion(id, token));
+  }, [perform]);
+
   const handleDryRunJob = useCallback((id: string) => {
     void perform(() => api.dryRunJob(id));
   }, [perform]);
@@ -106,9 +114,9 @@ function App() {
   const renderPage = () => {
     switch (currentPage) {
       case 'dashboard':
-        return <Dashboard jobs={appState.jobs} logs={appState.logs} smbConfig={appState.smbConfig} onRunJob={handleRunJob} canRunBackups={appState.backend.canRunBackups} />;
+        return <Dashboard jobs={appState.jobs} logs={appState.logs} smbConfig={appState.smbConfig} onRunJob={handleRunJob} onConfirmDeletion={handleConfirmDeletion} onCancelDeletion={handleCancelDeletion} canRunBackups={appState.backend.canRunBackups} />;
       case 'jobs':
-        return <JobsPage jobs={appState.jobs} onToggleJob={handleToggleJob} onRunJob={handleRunJob} onDryRunJob={handleDryRunJob} onStopJob={handleStopJob} onAddJob={handleAddJob} onUpdateJob={handleUpdateJob} onDeleteJob={handleDeleteJob} canRunBackups={appState.backend.canRunBackups} />;
+        return <JobsPage jobs={appState.jobs} onToggleJob={handleToggleJob} onRunJob={handleRunJob} onDryRunJob={handleDryRunJob} onStopJob={handleStopJob} onConfirmDeletion={handleConfirmDeletion} onCancelDeletion={handleCancelDeletion} onAddJob={handleAddJob} onUpdateJob={handleUpdateJob} onDeleteJob={handleDeleteJob} canRunBackups={appState.backend.canRunBackups} />;
       case 'recovery':
         return <RecoveryPage />;
       case 'smb':
@@ -122,7 +130,7 @@ function App() {
       case 'about':
         return <AboutPage />;
       default:
-        return <Dashboard jobs={appState.jobs} logs={appState.logs} smbConfig={appState.smbConfig} onRunJob={handleRunJob} canRunBackups={appState.backend.canRunBackups} />;
+        return <Dashboard jobs={appState.jobs} logs={appState.logs} smbConfig={appState.smbConfig} onRunJob={handleRunJob} onConfirmDeletion={handleConfirmDeletion} onCancelDeletion={handleCancelDeletion} canRunBackups={appState.backend.canRunBackups} />;
     }
   };
   const error = operationError || connectionError;

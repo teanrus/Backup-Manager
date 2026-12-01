@@ -118,6 +118,16 @@ export const api = {
     request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
   runJob: (id: string) =>
     request<{ accepted: boolean }>(`/api/jobs/${id}/run`, { method: 'POST' }),
+  confirmDeletion: (id: string, token: string) =>
+    request<{ accepted: boolean }>(`/api/jobs/${id}/confirm-deletion`, {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  cancelDeletion: (id: string, token: string) =>
+    request<{ accepted: boolean }>(`/api/jobs/${id}/cancel-deletion`, {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
   dryRunJob: (id: string) =>
     request<{ accepted: boolean }>(`/api/jobs/${id}/dry-run`, { method: 'POST' }),
   stopJob: (id: string) =>

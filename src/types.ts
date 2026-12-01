@@ -18,12 +18,23 @@ export interface BackupJob {
   archiveRetention?: number;
   enabled: boolean;
   lastRun: string | null;
-  lastStatus: 'success' | 'error' | 'running' | 'cancelled' | 'never';
+  lastStatus: 'success' | 'error' | 'running' | 'awaitingConfirmation' | 'cancelled' | 'never';
   schedule: ScheduleConfig;
   size: string;
   filesCount: number;
   progress?: number | null;
   progressMessage?: string;
+  pendingDeletionApproval?: PendingDeletionApproval;
+}
+
+export interface PendingDeletionApproval {
+  token: string;
+  deletionCount: number;
+  deletionFileCount: number;
+  destinationFileCount: number;
+  percentage: number;
+  paths: string[];
+  omittedCount: number;
 }
 
 export type BackupMode = 'sync' | 'history' | 'archive';

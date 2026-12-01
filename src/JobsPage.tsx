@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, LocalDirectory } from './api';
 import { BackupJob, BackupMode, ScheduleConfig } from './types';
+import { DeletionApprovalPanel } from './DeletionApprovalPanel';
 
 interface JobsPageProps {
   jobs: BackupJob[];
@@ -8,6 +9,8 @@ interface JobsPageProps {
   onRunJob: (id: string) => void;
   onDryRunJob: (id: string) => void;
   onStopJob: (id: string) => void;
+  onConfirmDeletion: (id: string, token: string) => void;
+  onCancelDeletion: (id: string, token: string) => void;
   onAddJob: (job: Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>) => void;
   onUpdateJob: (id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'archiveRetention'>) => void;
   onDeleteJob: (id: string) => void;
@@ -30,7 +33,8 @@ const modeLabels: Record<BackupMode, string> = {
 };
 
 export const JobsPage: React.FC<JobsPageProps> = ({
-  jobs, onToggleJob, onRunJob, onDryRunJob, onStopJob, onAddJob, onUpdateJob, onDeleteJob, canRunBackups,
+  jobs, onToggleJob, onRunJob, onDryRunJob, onStopJob, onConfirmDeletion, onCancelDeletion,
+  onAddJob, onUpdateJob, onDeleteJob, canRunBackups,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -284,12 +288,14 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                       job.lastStatus === 'success' ? 'bg-green-100 text-green-700' :
                       job.lastStatus === 'error' ? 'bg-red-100 text-red-700' :
                       job.lastStatus === 'running' ? 'bg-blue-100 text-blue-700' :
+                      job.lastStatus === 'awaitingConfirmation' ? 'bg-amber-100 text-amber-800' :
                       job.lastStatus === 'cancelled' ? 'bg-slate-100 text-slate-600' :
                       'bg-slate-100 text-slate-600'
                     }`}>
                       {job.lastStatus === 'success' ? 'Успешно' :
                        job.lastStatus === 'error' ? 'Ошибка' :
                        job.lastStatus === 'running' ? 'Выполняется' :
+                       job.lastStatus === 'awaitingConfirmation' ? 'Нужно подтверждение' :
                        job.lastStatus === 'cancelled' ? 'Остановлено' : 'Не запускалось'}
                     </span>
                   </div>
@@ -329,6 +335,19 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                       </div>
                     </div>
                   )}
+                  {job.pendingDeletionApproval && (
+                    <DeletionApprovalPanel
+                      approval={job.pendingDeletionApproval}
+                      onConfirm={() => {
+                        const token = job.pendingDeletionApproval?.token;
+                        if (token) onConfirmDeletion(job.id, token);
+                      }}
+                      onCancel={() => {
+                        const token = job.pendingDeletionApproval?.token;
+                        if (token) onCancelDeletion(job.id, token);
+                      }}
+                    />
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -339,7 +358,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                   >
                     <i className="fa-solid fa-stop"></i> Остановить
                   </button>
-                ) : (
+                ) : job.lastStatus === 'awaitingConfirmation' ? null : (
                   <>
                     <button
                       onClick={() => onRunJob(job.id)}
@@ -361,7 +380,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                 )}
                 <button
                   onClick={() => editJob(job)}
-                  disabled={job.lastStatus === 'running'}
+                  disabled={job.lastStatus === 'running' || job.lastStatus === 'awaitingConfirmation'}
                   title="Редактировать задание"
                   className="px-3 py-1.5 bg-slate-100 text-slate-600 text-xs rounded-lg hover:bg-slate-200 transition-colors disabled:opacity-50"
                 >
@@ -369,7 +388,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                 </button>
                 <button
                   onClick={() => onToggleJob(job.id)}
-                  disabled={job.lastStatus === 'running'}
+                  disabled={job.lastStatus === 'running' || job.lastStatus === 'awaitingConfirmation'}
                   className={`px-3 py-1.5 text-xs rounded-lg transition-colors flex items-center gap-1 ${
                     job.enabled
                       ? 'bg-green-50 text-green-700 hover:bg-green-100'
@@ -381,7 +400,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                 </button>
                 <button
                   onClick={() => onDeleteJob(job.id)}
-                  disabled={job.lastStatus === 'running'}
+                  disabled={job.lastStatus === 'running' || job.lastStatus === 'awaitingConfirmation'}
                   className="px-3 py-1.5 bg-red-50 text-red-600 text-xs rounded-lg hover:bg-red-100 transition-colors disabled:opacity-50"
                 >
                   <i className="fa-solid fa-trash"></i>
