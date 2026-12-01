@@ -152,11 +152,23 @@ let saveQueue = Promise.resolve();
 function saveState() {
   const snapshot = `${JSON.stringify(state, null, 2)}\n`;
   const temporaryPath = `${statePath}.${randomUUID()}.tmp`;
-  saveQueue = saveQueue.then(async () => {
-    await writeFile(temporaryPath, snapshot, { mode: 0o600 });
-    await rename(temporaryPath, statePath);
+  const operation = saveQueue.then(async () => {
+    try {
+      await writeFile(temporaryPath, snapshot, { mode: 0o600 });
+      await rename(temporaryPath, statePath);
+    } catch (error) {
+      try {
+        await unlink(temporaryPath);
+      } catch (cleanupError) {
+        if (cleanupError.code !== 'ENOENT') console.error('Failed to clean up temporary state file:', cleanupError);
+      }
+      throw error;
+    }
   });
-  return saveQueue;
+  saveQueue = operation.catch(error => {
+    console.error('Failed to save application state:', error);
+  });
+  return operation;
 }
 
 if (stateNeedsMigration) await saveState();

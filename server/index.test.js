@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { chmod, chown, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, chown, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -244,6 +244,48 @@ test('API rejects mutations without a JSON content type', async () => {
     body: '{}',
   });
   assert.equal(response.status, 415);
+});
+
+test('state save queue continues after a failed write and reports the failure', async () => {
+  const statePath = path.join(dataDir, 'state.json');
+  const backupPath = path.join(dataDir, 'state-before-save-failure.json');
+  await rename(statePath, backupPath);
+  await mkdir(statePath);
+
+  let failedResponse;
+  try {
+    failedResponse = await apiRequest(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        compression: false, deleteExtra: true, deleteDelay: false, verbose: false, inPlace: false,
+        excludeLargeFiles: false, maxFileSizeMB: 50, excludePatterns: [...legacyExcludePatterns, '*.desktop'],
+        bandwidthLimit: 0, retries: 1, notifyEmail: '', notifyOnError: true, notifyOnSuccess: false,
+        logRetention: 30, parallelJobs: 1,
+      }),
+    });
+  } finally {
+    await rm(statePath, { recursive: true, force: true });
+    await rename(backupPath, statePath);
+  }
+  assert.equal(failedResponse.status, 500);
+  assert.match((await failedResponse.json()).error, /rename/);
+
+  const recoveredResponse = await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      compression: false, deleteExtra: false, deleteDelay: false, verbose: false, inPlace: false,
+      excludeLargeFiles: false, maxFileSizeMB: 50, excludePatterns: [...legacyExcludePatterns, '*.desktop'],
+      bandwidthLimit: 0, retries: 1, notifyEmail: '', notifyOnError: true, notifyOnSuccess: true,
+      logRetention: 30, parallelJobs: 1,
+    }),
+  });
+  assert.equal(recoveredResponse.status, 200);
+  const persistedState = JSON.parse(await readFile(statePath, 'utf8'));
+  assert.equal(persistedState.settings.deleteExtra, false);
+  assert.equal(persistedState.settings.notifyOnSuccess, true);
+  assert.equal((await readdir(dataDir)).some(name => name.startsWith('state.json.') && name.endsWith('.tmp')), false);
 });
 
 test('job modes and retention limits are validated by the API', async () => {
