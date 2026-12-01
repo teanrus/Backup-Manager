@@ -3,9 +3,12 @@ import appIcon from '../assets/backup-manager.svg';
 import { api, UpdateInfo, UpdateInstallStatus } from './api';
 import { appVersion } from './version';
 
+const reloadReminderDurationMs = 15_000;
+
 export const AboutPage: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateInstallStatus>({ status: 'idle' });
+  const [showReloadReminder, setShowReloadReminder] = useState(false);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [updateError, setUpdateError] = useState('');
@@ -45,6 +48,23 @@ export const AboutPage: React.FC = () => {
       window.clearTimeout(timer);
     };
   }, [updateStatus.status]);
+
+  useEffect(() => {
+    if (updateStatus.status !== 'installed' || !updateStatus.completedAt) {
+      setShowReloadReminder(false);
+      return undefined;
+    }
+
+    const completedAt = Date.parse(updateStatus.completedAt);
+    const remaining = Number.isFinite(completedAt)
+      ? Math.max(0, reloadReminderDurationMs - (Date.now() - completedAt))
+      : 0;
+    setShowReloadReminder(remaining > 0);
+    if (remaining === 0) return undefined;
+
+    const timer = window.setTimeout(() => setShowReloadReminder(false), remaining);
+    return () => window.clearTimeout(timer);
+  }, [updateStatus.status, updateStatus.completedAt]);
 
   const checkForUpdates = async () => {
     setChecking(true);
@@ -150,7 +170,8 @@ export const AboutPage: React.FC = () => {
       )}
       {updateStatus.status === 'installed' && (
         <p className="text-sm text-green-700 mt-3" role="status">
-          Версия {updateStatus.targetVersion} установлена. Перезагрузите страницу, чтобы загрузить обновлённый интерфейс.
+          Версия {updateStatus.targetVersion} установлена.
+          {showReloadReminder && ' Перезагрузите страницу, чтобы загрузить обновлённый интерфейс.'}
         </p>
       )}
       {updateStatus.status === 'failed' && (
