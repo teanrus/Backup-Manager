@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { access, chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,9 @@ const apiTokenPath = process.env.BACKUP_MANAGER_API_TOKEN_FILE;
 const maxRequestBytes = 1024 * 1024;
 const massDeletionThresholdPercent = 20;
 const maxDeletionPreviewItems = 1000;
+const machineUsageCacheTtlMs = 30_000;
 const stateSchemaVersion = 2;
+const requiredCifsOptions = ['iocharset=utf8', 'file_mode=0700', 'dir_mode=0700'];
 const defaultExcludePatterns = [
   '.*',
   '/thinclient_drives/***',
@@ -41,7 +43,9 @@ const runningJobs = new Set();
 const activeProcesses = new Map();
 const cancelledJobs = new Set();
 const scheduledRuns = new Map();
+const destinationLocks = new Set();
 const pendingJobs = [];
+let machineUsageCache = null;
 let processingQueue = false;
 let updateInstallStarting = false;
 
@@ -141,7 +145,16 @@ const apiToken = apiTokenPath ? (await readFile(apiTokenPath, 'utf8')).trim() : 
 if (apiTokenPath && !apiToken) throw new Error(`API token file is empty: ${apiTokenPath}`);
 const interruptedJobs = state.jobs.filter(job => job.lastStatus === 'running');
 for (const job of interruptedJobs) {
-  job.lastStatus = 'error';
+  if (job.mode === 'history' && job.syncStatus === 'success') {
+    job.lastStatus = 'partial';
+    job.historyStatus = 'error';
+  } else {
+    job.lastStatus = 'error';
+    if (job.mode === 'history') {
+      job.syncStatus = 'error';
+      job.historyStatus = 'not-run';
+    }
+  }
 }
 try {
   await chmod(statePath, 0o600);
@@ -218,7 +231,15 @@ async function addLog(level, message, jobName) {
 }
 
 for (const job of interruptedJobs) {
-  await addLog('error', 'Backend перезапущен до завершения задания.', job.name);
+  if (job.lastStatus === 'partial') {
+    await addLog(
+      'warning',
+      'Backend перезапущен во время создания снимка истории. Синхронизация завершилась, снимок требует повторного запуска.',
+      job.name,
+    );
+  } else {
+    await addLog('error', 'Backend перезапущен до завершения задания.', job.name);
+  }
 }
 
 function sendJson(response, status, body) {
@@ -323,21 +344,23 @@ function runCommand(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, LC_ALL: 'C' },
+      env: {
+        ...process.env,
+        LC_ALL: command === 'rsync' ? 'C.UTF-8' : 'C',
+        ...(command === 'rsync' ? { LANG: 'C.UTF-8' } : {}),
+      },
       ...spawnOptions,
     });
     if (jobId) activeProcesses.set(jobId, child);
     let stdout = '';
     let stderr = '';
-    const appendOutput = (current, chunk) => {
-      return `${current}${chunk.toString()}`.slice(-100_000);
-    };
+    const appendOutput = (current, chunk) => `${current}${chunk.toString()}`.slice(-100_000);
     child.stdout.on('data', chunk => {
       stdout = appendOutput(stdout, chunk);
       onStdout?.(chunk.toString());
     });
     child.stderr.on('data', chunk => {
-      stderr = appendOutput(stderr, chunk);
+      stderr = command === 'rsync' ? `${stderr}${chunk.toString()}` : appendOutput(stderr, chunk);
       onStderr?.(chunk.toString());
     });
     child.once('error', error => {
@@ -354,9 +377,64 @@ function runCommand(command, args, options = {}) {
         ? `${command} завершился по сигналу ${signal || 'неизвестно'}`
         : `${command} завершился с кодом ${code}`;
       const details = stderr.trim() || 'Команда не сообщила подробностей в stderr.';
-      reject(new Error(`${status}:\n${details}`));
+      const explanation = command === 'rsync' && code === 23
+        ? 'Код 23 rsync: частичная передача из-за ошибки; ниже приведён исходный stderr.\n'
+        : '';
+      const commandError = new Error(`${status}:\n${explanation}${details}`);
+      commandError.command = command;
+      commandError.args = [...args];
+      commandError.exitCode = code;
+      commandError.signal = signal;
+      commandError.stderr = stderr;
+      reject(commandError);
     });
   });
+}
+
+function getRsyncProblemPaths(stderr) {
+  const paths = new Set();
+  const pathPattern = /\b(?:mkdir|mkstemp|mknod|symlink|link_stat|change_dir|open|unlink|rename|set_times|chmod|chown)\s+"((?:\\.|[^"\\])*)"/g;
+  for (const match of stderr.matchAll(pathPattern)) paths.add(match[1]);
+  return [...paths];
+}
+
+function isRetryableRsyncError(error) {
+  const stderr = error.stderr || error.message;
+  if (/\b(?:EINVAL|EACCES|ENOSPC|EROFS|ENOENT)\b|Invalid argument \(22\)|Permission denied \(13\)|No space left on device|Read-only file system|No such file or directory/i.test(stderr)) {
+    return false;
+  }
+  if (/\b(?:EHOSTDOWN|EHOSTUNREACH|ENETUNREACH|ENOTCONN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|EIO)\b|Host is down|No route to host|Network is unreachable|Connection (?:timed out|reset|refused|aborted|closed)|Broken pipe|Input\/output error|socket I\/O error|error in socket IO/i.test(stderr)) {
+    return true;
+  }
+  return [10, 12, 30, 35].includes(error.exitCode);
+}
+
+async function runRsync(args, { jobId, onStdout, onStderr, source, destination, attempt = 1, attempts = 1 }) {
+  try {
+    return await runCommand('rsync', args, { jobId, onStdout, onStderr });
+  } catch (error) {
+    const stderr = error.stderr?.trim() || '';
+    const problemPaths = getRsyncProblemPaths(stderr || error.message);
+    const code = error.exitCode === null || error.exitCode === undefined ? 'не определён' : error.exitCode;
+    const lines = [
+      `Попытка rsync: ${attempt}/${attempts}.`,
+      `Источник: ${source}`,
+      `Назначение: ${destination}`,
+      `Команда: rsync ${JSON.stringify(args)}`,
+      `Код завершения: ${code}${error.exitCode === 23 ? ' (rsync завершился с кодом 23; частичная передача из-за ошибки)' : ''}.`,
+    ];
+    if (problemPaths.length > 0) lines.push(`Проблемный путь: ${problemPaths.join('; ')}`);
+    if (error.stderr === undefined) lines.push(`Ошибка запуска: ${error.message}`);
+    lines.push(`Исходный stderr:\n${stderr || 'Команда не сообщила подробностей в stderr.'}`);
+    const diagnosticError = new Error(lines.join('\n'), { cause: error });
+    diagnosticError.command = 'rsync';
+    diagnosticError.args = [...args];
+    diagnosticError.exitCode = error.exitCode;
+    diagnosticError.stderr = error.stderr || '';
+    diagnosticError.retryable = isRetryableRsyncError(error);
+    diagnosticError.problemPaths = problemPaths;
+    throw diagnosticError;
+  }
 }
 
 async function withCredentials(callback) {
@@ -453,6 +531,44 @@ async function captureDiagnostic(id, label, check) {
   }
 }
 
+function readMountInfo(mountPoint) {
+  const result = spawnSync('findmnt', ['-n', '-o', 'SOURCE,FSTYPE,OPTIONS', '--mountpoint', mountPoint], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  if (result.error) {
+    throw new Error(`Не удалось проверить точку монтирования: ${result.error.message}`);
+  }
+  if (result.status === 1) return null;
+  if (result.status !== 0) {
+    throw new Error(`Не удалось проверить точку монтирования: ${result.stderr.trim() || 'findmnt завершился с ошибкой.'}`);
+  }
+  const [source, filesystemType, options] = result.stdout.trim().split(/\s+/);
+  if (!source || !filesystemType || !options) {
+    throw new Error(`Не удалось прочитать параметры точки монтирования ${mountPoint}.`);
+  }
+  return { source, filesystemType, options: new Set(options.split(',')) };
+}
+
+function getSmbMountProblem(mount, server, share) {
+  const expectedSource = `//${server}/${share}`;
+  if (mount.source !== expectedSource) return `смонтирован другой ресурс (${mount.source}).`;
+  if (mount.filesystemType !== 'cifs') return `ожидается CIFS, обнаружена файловая система ${mount.filesystemType}.`;
+  const missingOptions = requiredCifsOptions.filter(option => !mount.options.has(option));
+  if (missingOptions.length > 0) return `отсутствуют параметры ${missingOptions.join(', ')}.`;
+  return null;
+}
+
+function describeMount(mount) {
+  const hiddenOptionNames = new Set(['credentials', 'domain', 'password', 'pass', 'username', 'workgroup']);
+  const options = [...mount.options].map(option => {
+    const separator = option.indexOf('=');
+    const name = separator < 0 ? option : option.slice(0, separator);
+    return hiddenOptionNames.has(name.toLowerCase()) ? `${name}=<скрыто>` : option;
+  });
+  return `Источник: ${mount.source}; тип: ${mount.filesystemType}; параметры: ${options.join(',')}`;
+}
+
 function checkExecutable(id, label, command) {
   if (!commandAvailable(command)) {
     return diagnosticResult(id, label, 'error', `Команда ${command} не найдена в PATH.`);
@@ -484,43 +600,88 @@ function smbConfigurationIsComplete() {
     path.resolve(mountPoint) !== path.parse(mountPoint).root);
 }
 
+async function readMachineUsageBytes(machineRoot) {
+  let machineRootStats;
+  try {
+    machineRootStats = await lstat(machineRoot);
+  } catch (error) {
+    if (error.code === 'ENOENT') return 0;
+    throw error;
+  }
+  if (!machineRootStats.isDirectory()) {
+    throw new Error(`Каталог данных машины не является каталогом: ${machineRoot}`);
+  }
+
+  const cached = machineUsageCache;
+  if (cached?.path === machineRoot) {
+    if (cached.promise) return cached.promise;
+    if (cached.expiresAt > Date.now()) return cached.bytes;
+  }
+
+  const cacheEntry = { path: machineRoot, promise: null, bytes: 0, expiresAt: 0 };
+  cacheEntry.promise = (async () => {
+    const output = await runCommand('du', ['--bytes', '--one-file-system', '--summarize', '--', machineRoot]);
+    const byteCount = output.match(/^(\d+)\s/m)?.[1];
+    if (!byteCount || !Number.isSafeInteger(Number(byteCount))) {
+      throw new Error(`Не удалось определить объём данных машины в ${machineRoot}.`);
+    }
+    return Number(byteCount);
+  })();
+  machineUsageCache = cacheEntry;
+
+  try {
+    const bytes = await cacheEntry.promise;
+    if (machineUsageCache === cacheEntry) {
+      cacheEntry.promise = null;
+      cacheEntry.bytes = bytes;
+      cacheEntry.expiresAt = Date.now() + machineUsageCacheTtlMs;
+    }
+    return bytes;
+  } catch (error) {
+    if (machineUsageCache === cacheEntry) machineUsageCache = null;
+    throw error;
+  }
+}
+
 async function readMountedSmbSpace() {
   const { server, share, mountPoint } = state.smbConfig;
   if (!server || !share || !mountPoint) {
     return { available: false, status: 'warning', message: 'Сначала заполните настройки SMB.' };
   }
-  const mount = spawnSync('findmnt', ['-n', '-o', 'SOURCE', '--mountpoint', mountPoint], {
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  if (mount.error) {
-    throw new Error(`Не удалось проверить точку монтирования: ${mount.error.message}`);
-  }
-  if (mount.status !== 0) {
+  const mount = readMountInfo(mountPoint);
+  if (!mount) {
     return {
       available: false,
       status: 'warning',
       message: `Ресурс не смонтирован в ${mountPoint}. Диагностика не подключает SMB автоматически.`,
     };
   }
-  const mountedSource = mount.stdout.trim();
-  if (mountedSource !== `//${server}/${share}`) {
+  const mountDetails = describeMount(mount);
+  const mountProblem = getSmbMountProblem(mount, server, share);
+  if (mountProblem) {
     return {
       available: false,
       status: 'error',
-      message: `В ${mountPoint} смонтирован другой ресурс: ${mountedSource || 'источник не определён'}.`,
+      message: `Неподходящее SMB-монтирование в ${mountPoint}: ${mountProblem}`,
+      mountDetails,
     };
   }
   const filesystem = await statfs(mountPoint);
   const totalBytes = filesystem.blocks * filesystem.bsize;
   const freeBytes = filesystem.bavail * filesystem.bsize;
+  const machineName = os.hostname();
+  const machineRoot = path.join(mountPoint, safeDirectoryName(machineName));
+  const machineUsedBytes = await readMachineUsageBytes(machineRoot);
   return {
     available: true,
     status: freeBytes === 0 ? 'error' : 'ok',
     message: freeBytes === 0 ? 'На SMB-ресурсе не осталось свободного места.' : 'Сетевое хранилище доступно.',
+    mountDetails,
     totalBytes,
     usedBytes: Math.max(0, totalBytes - freeBytes),
     freeBytes,
+    machineName,
+    machineUsedBytes,
   };
 }
 
@@ -589,7 +750,7 @@ async function runSystemDiagnostics() {
     }),
     captureDiagnostic('smb-mount', 'Точка монтирования SMB', async () => {
       const space = await readMountedSmbSpace();
-      return diagnosticResult('smb-mount', 'Точка монтирования SMB', space.status, space.message);
+      return diagnosticResult('smb-mount', 'Точка монтирования SMB', space.status, space.message, space.mountDetails);
     }),
     captureDiagnostic('smb-storage', 'Свободное место на SMB', async () => {
       const space = await readMountedSmbSpace();
@@ -610,19 +771,17 @@ async function runSystemDiagnostics() {
 async function mountShare(sourcePath) {
   const { server, share, mountPoint } = state.smbConfig;
   try {
-    const existingMount = spawnSync('findmnt', ['-n', '-o', 'SOURCE', '--mountpoint', mountPoint], { encoding: 'utf8' });
-    if (existingMount.error) throw new Error(`Не удалось проверить точку монтирования: ${existingMount.error.message}`);
-    if (existingMount.status === 0 && existingMount.stdout.trim() !== `//${server}/${share}`) {
-      throw new Error(`Точка ${mountPoint} уже занята другим подключением (${existingMount.stdout.trim()}).`);
+    const existingMount = readMountInfo(mountPoint);
+    if (existingMount) {
+      const mountProblem = getSmbMountProblem(existingMount, server, share);
+      if (mountProblem) throw new Error(`Точка ${mountPoint} уже занята неподходящим монтированием: ${mountProblem}`);
     }
 
-    if (existingMount.status !== 0) await mkdir(mountPoint, { recursive: true });
+    if (!existingMount) await mkdir(mountPoint, { recursive: true });
     const resolvedMountPoint = await realpath(mountPoint);
     if (sourcePath) assertSeparatePaths(sourcePath, resolvedMountPoint);
 
-    if (existingMount.status === 0) {
-      return resolvedMountPoint;
-    }
+    if (existingMount) return resolvedMountPoint;
 
     await withCredentials(credentialsPath =>
       runCommand('mount.cifs', [`//${server}/${share}`, mountPoint, '-o', `credentials=${credentialsPath},iocharset=utf8,file_mode=0700,dir_mode=0700,_netdev`]),
@@ -633,6 +792,20 @@ async function mountShare(sourcePath) {
       throw new Error(`SMB-ресурс //${server}/${share} в точке ${mountPoint} недоступен (${error.code}). Проверьте сеть и состояние CIFS-монтирования.`);
     }
     throw error;
+  }
+}
+
+async function verifySmbUtf8(mountPoint) {
+  const testDirectory = path.join(mountPoint, `.__backup-manager-utf8-тест-${randomUUID()}`);
+  try {
+    await mkdir(testDirectory);
+  } catch (error) {
+    throw new Error(`Проверка UTF-8 SMB не пройдена: не удалось создать тестовый каталог с русским именем. ${error.message}`);
+  }
+  try {
+    await rmdir(testDirectory);
+  } catch (error) {
+    throw new Error(`Проверка UTF-8 SMB не пройдена: каталог с русским именем создан, но не удалён (${testDirectory}). ${error.message}`);
   }
 }
 
@@ -684,6 +857,10 @@ async function runBackup(jobId, dryRun = false, manual = true, approvalPlan = nu
     if (!sourceStats.isDirectory()) throw new Error(`Источник не является каталогом: ${sourcePath}`);
     assertSeparatePaths(sourcePath, path.resolve(state.smbConfig.mountPoint));
     job.lastStatus = 'running';
+    if (job.mode === 'history' && !dryRun) {
+      job.syncStatus = 'running';
+      job.historyStatus = 'not-run';
+    }
     job.pendingDeletionApproval = undefined;
     await saveState();
     await addLog('info', dryRun ? 'Проверка синхронизации запущена.' : 'Синхронизация запущена.', job.name);
@@ -701,24 +878,37 @@ function getTarChangedFiles(error) {
   if (!(error instanceof Error)) return null;
   const diagnostic = error.message.match(/^tar завершился с кодом 1:\n([\s\S]+)$/)?.[1];
   if (!diagnostic) return null;
-  const lines = diagnostic.split(/\r?\n/);
-  const changedFiles = lines.map(line => line.match(/^tar: (.+): file changed as we read it$/)?.[1]);
-  return changedFiles.length > 0 && changedFiles.every(Boolean) ? changedFiles : null;
+  const changedFiles = [];
+  for (const line of diagnostic.split(/\r?\n/).filter(Boolean)) {
+    const changedFile = line.match(/^tar: (.+): (?:file changed as we read it|file removed before we read it)$/i)?.[1];
+    if (changedFile) {
+      changedFiles.push(changedFile);
+    } else if (line !== 'tar: Exiting with failure status due to previous errors') {
+      return null;
+    }
+  }
+  return changedFiles.length > 0 ? changedFiles : null;
 }
 
 async function createArchive(destination, archiveDirectory, archivePrefix, retention, jobId) {
   await mkdir(archiveDirectory, { recursive: true });
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const archivePath = path.join(archiveDirectory, `${archivePrefix}-${timestamp}.tar.gz`);
-  const temporaryArchivePath = `${archivePath}.tmp`;
+  const temporaryArchivePath = `${archivePath}.${randomUUID()}.tmp`;
   try {
     await runCommand('tar', ['-czf', temporaryArchivePath, '-C', destination, '.'], { jobId });
+    await runCommand('tar', ['-tzf', temporaryArchivePath], { jobId });
     await rename(temporaryArchivePath, archivePath);
   } catch (error) {
     try {
       await unlink(temporaryArchivePath);
     } catch (cleanupError) {
-      if (cleanupError.code !== 'ENOENT') throw cleanupError;
+      if (cleanupError.code !== 'ENOENT') {
+        throw new Error(
+          `Не удалось удалить временный архив ${temporaryArchivePath}: ${cleanupError.message}`,
+          { cause: error },
+        );
+      }
     }
     const changedFiles = getTarChangedFiles(error);
     if (changedFiles) return { skipped: true, changedFiles };
@@ -729,6 +919,32 @@ async function createArchive(destination, archiveDirectory, archivePrefix, reten
     .sort((left, right) => right.name.localeCompare(left.name));
   await Promise.all(archives.slice(retention).map(entry => unlink(path.join(archiveDirectory, entry.name))));
   return { skipped: false };
+}
+
+async function createArchiveWithRetry(destination, archiveDirectory, archivePrefix, retention, jobId, jobName) {
+  const maxAttempts = 3;
+  let result;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    result = await createArchive(destination, archiveDirectory, archivePrefix, retention, jobId);
+    if (!result.skipped || attempt === maxAttempts) return result;
+    await addLog(
+      'warning',
+      `Снимок пропущен: файлы менялись во время чтения (${result.changedFiles.join(', ')}). Повтор ${attempt + 1}/${maxAttempts} через 3 секунды.`,
+      jobName,
+    );
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    if (cancelledJobs.has(jobId)) throw new Error('Задание остановлено.');
+  }
+  return result;
+}
+
+function acquireDestinationLock(destination) {
+  const lockKey = path.resolve(destination);
+  if (destinationLocks.has(lockKey)) {
+    throw new Error(`Для каталога уже выполняется другое задание: ${destination}`);
+  }
+  destinationLocks.add(lockKey);
+  return lockKey;
 }
 
 function createDeletionCollector() {
@@ -809,13 +1025,19 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
   const job = state.jobs.find(item => item.id === jobId);
   if (!job) return;
   let cancelled = false;
+  let destinationLockKey;
   try {
     const sourcePath = await realpath(path.resolve(job.sourcePath));
     const sourceStats = await stat(sourcePath);
     if (!sourceStats.isDirectory()) throw new Error(`Источник не является каталогом: ${sourcePath}`);
     assertSeparatePaths(sourcePath, path.resolve(state.smbConfig.mountPoint));
     const mountPoint = await mountShare(sourcePath);
+    if (!dryRun) await verifySmbUtf8(mountPoint);
     const machineRoot = path.join(mountPoint, safeDirectoryName(os.hostname()));
+    const lockDestination = job.mode === 'archive'
+      ? path.join(machineRoot, 'archives', `${safeDirectoryName(job.name)}-${job.id.slice(0, 8)}`)
+      : path.join(machineRoot, safeDirectoryName(job.name));
+    destinationLockKey = acquireDestinationLock(lockDestination);
     const settings = state.settings;
 
     if (job.mode === 'archive') {
@@ -832,12 +1054,13 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         'archives',
         `${safeDirectoryName(job.name)}-${job.id.slice(0, 8)}`,
       );
-      const archiveResult = await createArchive(
+      const archiveResult = await createArchiveWithRetry(
         sourcePath,
         archiveDirectory,
         'backup',
         job.archiveRetention || 1,
         jobId,
+        job.name,
       );
       job.lastStatus = archiveResult.skipped ? 'error' : 'success';
       job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
@@ -868,7 +1091,7 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
     if (settings.excludeLargeFiles) baseArgs.push(`--max-size=${settings.maxFileSizeMB}MB`);
     if (settings.compression) baseArgs.push('-z');
     if (settings.verbose) baseArgs.push('-v');
-    if (settings.inPlace) baseArgs.push('--inplace');
+    if (settings.inPlace && job.mode !== 'history') baseArgs.push('--inplace');
     if (settings.bandwidthLimit > 0) baseArgs.push(`--bwlimit=${settings.bandwidthLimit * 1000}`);
 
     const buildRsyncArgs = isDryRun => {
@@ -887,7 +1110,12 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
     let progressOutput = '';
     if (dryRun) {
       const deletions = createDeletionCollector();
-      result = await runCommand('rsync', buildRsyncArgs(true), { jobId, onStdout: chunk => deletions.push(chunk) });
+      result = await runRsync(buildRsyncArgs(true), {
+        jobId,
+        source: sourcePath,
+        destination,
+        onStdout: chunk => deletions.push(chunk),
+      });
       const deletionSummary = deletions.finish();
       const report = deletionSummary.deletionCount
         ? `Будут удалены:${deletionListMessage(deletionSummary)}`
@@ -899,8 +1127,10 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
 
     if (settings.deleteExtra) {
       const preflightDeletions = createDeletionCollector();
-      const preflightOutput = await runCommand('rsync', buildRsyncArgs(true), {
+      const preflightOutput = await runRsync(buildRsyncArgs(true), {
         jobId,
+        source: sourcePath,
+        destination,
         onStdout: chunk => preflightDeletions.push(chunk),
       });
       const plannedDeletions = preflightDeletions.finish();
@@ -914,6 +1144,10 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         const summary = `Предварительный план удаления: ${plannedDeletions.deletionFileCount} файлов из ${destinationFileCount} (${percentage.toFixed(1)}%).`;
         if (massDeletion && !manual) {
           job.lastStatus = 'cancelled';
+          if (job.mode === 'history') {
+            job.syncStatus = 'not-run';
+            job.historyStatus = 'not-run';
+          }
           job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
           await saveState();
           await addLog(
@@ -940,6 +1174,10 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
             previousStatus,
           };
           job.lastStatus = 'awaitingConfirmation';
+          if (job.mode === 'history') {
+            job.syncStatus = 'not-run';
+            job.historyStatus = 'not-run';
+          }
           await saveState();
           await addLog(
             'warning',
@@ -958,8 +1196,12 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
     for (let attempt = 1; attempt <= settings.retries; attempt += 1) {
       const deletionCollector = settings.deleteExtra ? createDeletionCollector() : null;
       try {
-        result = await runCommand('rsync', buildRsyncArgs(false), {
+        result = await runRsync(buildRsyncArgs(false), {
           jobId,
+          source: sourcePath,
+          destination,
+          attempt,
+          attempts: settings.retries,
           onStdout: chunk => deletionCollector?.push(chunk),
           onStderr: chunk => {
             progressOutput = `${progressOutput}${chunk}`.slice(-2000);
@@ -986,13 +1228,23 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
           );
         }
         if (cancelledJobs.has(jobId)) throw error;
-        if (attempt === settings.retries) throw error;
-        await addLog('warning', `Попытка ${attempt} завершилась ошибкой: ${error.message}`, job.name);
+        if (!error.retryable) {
+          throw new Error(`${error.message}\nПовтор не выполняется: ошибка не отнесена к временному сетевому сбою или сбою SMB.`, { cause: error });
+        }
+        if (attempt === settings.retries) {
+          throw new Error(`${error.message}\nИсчерпан лимит попыток rsync (${settings.retries}).`, { cause: error });
+        }
+        await addLog('warning', `${error.message}\nПовтор через 2 секунды.`, job.name);
         await new Promise(resolve => setTimeout(resolve, 2000));
       }
     }
 
     if (cancelledJobs.has(jobId)) throw new Error('Задание остановлено.');
+    if (job.mode === 'history') {
+      job.syncStatus = 'success';
+      job.historyStatus = 'running';
+      await saveState();
+    }
     if (actualDeletions?.deletionCount) {
       await addLog(
         'warning',
@@ -1017,17 +1269,34 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         'history',
         `${safeDirectoryName(job.name)}-${job.id.slice(0, 8)}`,
       );
-      const snapshotResult = await createArchive(
-        destination,
-        historyDirectory,
-        'snapshot',
-        job.historyRetention || 10,
-        jobId,
-      );
-      historySnapshotSkipped = snapshotResult.skipped;
-      historyChangedFiles = snapshotResult.changedFiles || [];
+      try {
+        const snapshotResult = await createArchiveWithRetry(
+          destination,
+          historyDirectory,
+          'snapshot',
+          job.historyRetention || 10,
+          jobId,
+          job.name,
+        );
+        historySnapshotSkipped = snapshotResult.skipped;
+        historyChangedFiles = snapshotResult.changedFiles || [];
+        job.historyStatus = historySnapshotSkipped ? 'skipped' : 'success';
+      } catch (error) {
+        if (cancelledJobs.has(jobId)) throw error;
+        job.syncStatus = 'success';
+        job.historyStatus = 'error';
+        job.lastStatus = 'partial';
+        job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
+        await saveState();
+        await addLog(
+          'warning',
+          `Синхронизация завершена успешно, но снимок истории не создан: ${error.message} Предыдущие снимки сохранены.`,
+          job.name,
+        );
+        return;
+      }
     }
-    job.lastStatus = historySnapshotSkipped ? 'error' : 'success';
+    job.lastStatus = historySnapshotSkipped ? 'partial' : 'success';
     job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
     await saveState();
     const stats = result?.match(/Number of files:.*|Total file size:.*|sent .* bytes.*received .*/g)?.join(' · ');
@@ -1043,14 +1312,28 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
     cancelled = cancelledJobs.has(jobId);
     if (cancelled) {
       job.lastStatus = 'cancelled';
+      if (job.mode === 'history' && !dryRun) {
+        if (job.syncStatus === 'success') {
+          job.historyStatus = 'cancelled';
+        } else {
+          job.syncStatus = 'cancelled';
+          job.historyStatus = 'not-run';
+        }
+      }
       await addLog('warning', 'Задание остановлено пользователем.', job.name);
     } else {
       job.lastStatus = dryRun ? previousStatus : 'error';
+      if (job.mode === 'history' && !dryRun && job.syncStatus !== 'success') {
+        job.syncStatus = 'error';
+        job.historyStatus = 'not-run';
+      }
       if (!dryRun) job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
       const operation = job.mode === 'archive' ? 'архивного резервирования' : 'синхронизации';
       await addLog('error', `Ошибка ${operation}: ${error.message}`, job.name);
     }
   } finally {
+    if (destinationLockKey) destinationLocks.delete(destinationLockKey);
+    machineUsageCache = null;
     job.progress = null;
     job.progressMessage = undefined;
     runningJobs.delete(jobId);
@@ -1420,6 +1703,10 @@ async function handleRequest(request, response) {
         cancelledJobs.delete(job.id);
         runningJobs.delete(job.id);
         job.lastStatus = 'cancelled';
+        if (job.mode === 'history') {
+          job.syncStatus = 'cancelled';
+          job.historyStatus = 'not-run';
+        }
         job.progress = null;
         job.progressMessage = undefined;
         await addLog('warning', 'Задание остановлено до начала передачи.', job.name);
@@ -1489,7 +1776,12 @@ async function handleRequest(request, response) {
       } else {
         const args = ['-a', '--no-links', '--no-devices', '--no-specials', '--one-file-system'];
         args.push(sourceStats.isDirectory() ? `${source}${path.sep}` : source, `${target}${path.sep}`);
-        await runCommand('rsync', args);
+        try {
+          await runRsync(args, { source, destination: target });
+        } catch (error) {
+          await addLog('error', `Ошибка восстановления rsync: ${error.message}`);
+          throw error;
+        }
       }
       if (process.getuid?.() === 0) {
         await setRecoveryOwner(target, targetParentStats.uid, targetParentStats.gid);
@@ -1524,6 +1816,8 @@ async function handleRequest(request, response) {
         totalBytes: space.totalBytes,
         usedBytes: space.usedBytes,
         freeBytes: space.freeBytes,
+        machineName: space.machineName,
+        machineUsedBytes: space.machineUsedBytes,
       });
     }
 

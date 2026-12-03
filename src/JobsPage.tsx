@@ -31,6 +31,21 @@ const modeLabels: Record<BackupMode, string> = {
   history: 'Синхронизация + история',
   archive: 'Архивное резервирование',
 };
+const syncStatusLabels: Record<NonNullable<BackupJob['syncStatus']>, string> = {
+  running: 'выполняется',
+  success: 'успешна',
+  error: 'ошибка',
+  cancelled: 'остановлена',
+  'not-run': 'не запускалась',
+};
+const historyStatusLabels: Record<NonNullable<BackupJob['historyStatus']>, string> = {
+  running: 'создаётся',
+  success: 'создан',
+  skipped: 'пропущен',
+  error: 'ошибка',
+  cancelled: 'остановлен',
+  'not-run': 'не запускался',
+};
 
 export const JobsPage: React.FC<JobsPageProps> = ({
   jobs, onToggleJob, onRunJob, onDryRunJob, onStopJob, onConfirmDeletion, onCancelDeletion,
@@ -272,7 +287,8 @@ export const JobsPage: React.FC<JobsPageProps> = ({
       <div className="space-y-3">
         {jobs.map((job) => (
           <div key={job.id} className={`bg-white rounded-xl border shadow-sm p-5 transition-all ${
-            job.lastStatus === 'error' ? 'border-red-200' : 'border-slate-200'
+            job.lastStatus === 'error' ? 'border-red-200' :
+            job.lastStatus === 'partial' ? 'border-amber-200' : 'border-slate-200'
           }`}>
             <div className="flex items-start justify-between">
               <div className="flex items-start gap-4">
@@ -286,6 +302,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                     <h4 className="font-semibold text-slate-800">{job.name}</h4>
                     <span className={`px-2 py-0.5 text-xs rounded-full ${
                       job.lastStatus === 'success' ? 'bg-green-100 text-green-700' :
+                      job.lastStatus === 'partial' ? 'bg-amber-100 text-amber-800' :
                       job.lastStatus === 'error' ? 'bg-red-100 text-red-700' :
                       job.lastStatus === 'running' ? 'bg-blue-100 text-blue-700' :
                       job.lastStatus === 'awaitingConfirmation' ? 'bg-amber-100 text-amber-800' :
@@ -293,6 +310,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                       'bg-slate-100 text-slate-600'
                     }`}>
                       {job.lastStatus === 'success' ? 'Успешно' :
+                       job.lastStatus === 'partial' ? 'Частично успешно' :
                        job.lastStatus === 'error' ? 'Ошибка' :
                        job.lastStatus === 'running' ? 'Выполняется' :
                        job.lastStatus === 'awaitingConfirmation' ? 'Нужно подтверждение' :
@@ -300,6 +318,11 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                     </span>
                   </div>
                   <p className="text-sm text-slate-500 font-mono mt-0.5">{job.sourcePath}</p>
+                  {job.mode === 'history' && job.syncStatus && job.historyStatus && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      Синхронизация: {syncStatusLabels[job.syncStatus]}; снимок истории: {historyStatusLabels[job.historyStatus]}.
+                    </p>
+                  )}
                   <div className="flex items-center gap-4 mt-2">
                     <span className="text-xs text-blue-700">{modeLabels[job.mode || 'sync']}</span>
                     <span className="text-xs text-slate-400">

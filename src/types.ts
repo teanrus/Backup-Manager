@@ -18,7 +18,9 @@ export interface BackupJob {
   archiveRetention?: number;
   enabled: boolean;
   lastRun: string | null;
-  lastStatus: 'success' | 'error' | 'running' | 'awaitingConfirmation' | 'cancelled' | 'never';
+  lastStatus: 'success' | 'partial' | 'error' | 'running' | 'awaitingConfirmation' | 'cancelled' | 'never';
+  syncStatus?: 'running' | 'success' | 'error' | 'cancelled' | 'not-run';
+  historyStatus?: 'running' | 'success' | 'skipped' | 'error' | 'cancelled' | 'not-run';
   schedule: ScheduleConfig;
   size: string;
   filesCount: number;

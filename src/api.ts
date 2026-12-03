@@ -70,7 +70,14 @@ export interface UpdateInstallStatus {
 
 export type SmbSpace =
   | { available: false }
-  | { available: true; totalBytes: number; usedBytes: number; freeBytes: number };
+  | {
+    available: true;
+    totalBytes: number;
+    usedBytes: number;
+    freeBytes: number;
+    machineName: string;
+    machineUsedBytes: number;
+  };
 
 export interface RecoveryEntry {
   name: string;

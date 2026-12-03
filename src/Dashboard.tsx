@@ -15,6 +15,54 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(1)} ${units[unitIndex]}`;
 }
 
+interface CapacityDonutProps {
+  title: string;
+  valueLabel: string;
+  valueBytes: number;
+  remainingLabel: string;
+  remainingBytes: number;
+  totalBytes: number;
+  color: string;
+  centerValue: string;
+  centerLabel: string;
+}
+
+const CapacityDonut: React.FC<CapacityDonutProps> = ({
+  title, valueLabel, valueBytes, remainingLabel, remainingBytes, totalBytes, color, centerValue, centerLabel,
+}) => {
+  const percentage = totalBytes > 0 ? Math.min(100, Math.max(0, valueBytes / totalBytes * 100)) : 0;
+  const stop = `${percentage.toFixed(1)}%`;
+
+  return (
+    <div className="min-w-0 text-center">
+      <div
+        className="relative mx-auto h-24 w-24 rounded-full"
+        style={{ background: `conic-gradient(${color} 0 ${stop}, #e2e8f0 ${stop} 100%)` }}
+        role="img"
+        aria-label={`${title}: ${valueLabel} ${formatBytes(valueBytes)}, ${remainingLabel} ${formatBytes(remainingBytes)} из ${formatBytes(totalBytes)}`}
+      >
+        <div className="absolute inset-3 flex flex-col items-center justify-center rounded-full bg-white">
+          <span className="max-w-full truncate px-1 text-sm font-bold text-slate-800">{centerValue}</span>
+          <span className="text-[10px] leading-tight text-slate-500">{centerLabel}</span>
+        </div>
+      </div>
+      <p className="mt-2 truncate text-xs font-semibold text-slate-700" title={title}>{title}</p>
+      <div className="mt-1 space-y-0.5 text-left text-[10px] leading-tight text-slate-500">
+        <p className="flex items-start gap-1">
+          <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+          <span className="min-w-0 flex-1">{valueLabel}</span>
+          <span className="shrink-0 font-medium text-slate-700">{formatBytes(valueBytes)}</span>
+        </p>
+        <p className="flex items-start gap-1">
+          <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-slate-200" />
+          <span className="min-w-0 flex-1">{remainingLabel}</span>
+          <span className="shrink-0 font-medium text-slate-700">{formatBytes(remainingBytes)}</span>
+        </p>
+      </div>
+    </div>
+  );
+};
+
 interface DashboardProps {
   jobs: BackupJob[];
   logs: LogEntry[];
@@ -70,9 +118,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, 0);
 
   const totalFiles = jobs.reduce((acc, job) => acc + job.filesCount, 0);
-  const hasBackup = jobs.some(job => job.lastStatus === 'success');
+  const hasBackup = jobs.some(job => job.lastStatus === 'success' || job.lastStatus === 'partial');
   const activeJobs = jobs.filter((j) => j.enabled).length;
   const successJobs = jobs.filter((j) => j.lastStatus === 'success').length;
+  const partialJobs = jobs.filter((j) => j.lastStatus === 'partial').length;
   const errorJobs = jobs.filter((j) => j.lastStatus === 'error').length;
 
   return (
@@ -128,6 +177,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div>
               <p className="text-xs text-slate-500 uppercase tracking-wide">Успешных</p>
               <p className="text-2xl font-bold text-slate-800 mt-1">{successJobs}/{jobs.length}</p>
+              {partialJobs > 0 && <p className="mt-1 text-xs text-amber-700">{partialJobs} частично завершено</p>}
             </div>
             <div className="w-12 h-12 bg-green-50 rounded-xl flex items-center justify-center">
               <i className="fa-solid fa-circle-check text-green-600"></i>
@@ -166,10 +216,34 @@ export const Dashboard: React.FC<DashboardProps> = ({
               ) : !smbSpace?.available ? (
                 <p className="text-xs text-slate-500">SMB не смонтирован; сведения о месте недоступны.</p>
               ) : (
-                <div className="space-y-1.5">
-                  <p className="text-xs text-slate-500">Всего: <span className="font-medium text-slate-700">{formatBytes(smbSpace.totalBytes)}</span></p>
-                  <p className="text-xs text-slate-500">Занято: <span className="font-medium text-slate-700">{formatBytes(smbSpace.usedBytes)}</span></p>
-                  <p className="text-xs text-slate-500">Свободно: <span className="font-medium text-slate-700">{formatBytes(smbSpace.freeBytes)}</span></p>
+                <div className="space-y-3">
+                  <p className="text-center text-xs text-slate-500">
+                    Общий объём: <span className="font-semibold text-slate-700">{formatBytes(smbSpace.totalBytes)}</span>
+                  </p>
+                  <div className="grid grid-cols-2 gap-3">
+                    <CapacityDonut
+                      title="Весь ресурс"
+                      valueLabel="Занято"
+                      valueBytes={smbSpace.usedBytes}
+                      remainingLabel="Свободно"
+                      remainingBytes={smbSpace.freeBytes}
+                      totalBytes={smbSpace.totalBytes}
+                      color="#2563eb"
+                      centerValue={`${smbSpace.totalBytes > 0 ? Math.round(smbSpace.freeBytes / smbSpace.totalBytes * 100) : 0}%`}
+                      centerLabel="свободно"
+                    />
+                    <CapacityDonut
+                      title={`Машина: ${smbSpace.machineName}`}
+                      valueLabel="Данные машины"
+                      valueBytes={smbSpace.machineUsedBytes}
+                      remainingLabel="Остальной ресурс"
+                      remainingBytes={Math.max(0, smbSpace.totalBytes - smbSpace.machineUsedBytes)}
+                      totalBytes={smbSpace.totalBytes}
+                      color="#7c3aed"
+                      centerValue={formatBytes(smbSpace.machineUsedBytes)}
+                      centerLabel="на машине"
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -188,6 +262,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <div className="flex items-center gap-3">
                   <div className={`w-2.5 h-2.5 rounded-full ${
                     job.lastStatus === 'success' ? 'bg-green-500' :
+                    job.lastStatus === 'partial' ? 'bg-amber-500' :
                     job.lastStatus === 'error' ? 'bg-red-500' :
                     job.lastStatus === 'running' ? 'bg-blue-500 animate-pulse' :
                     job.lastStatus === 'awaitingConfirmation' ? 'bg-amber-500' :
@@ -196,6 +271,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div>
                     <p className="text-sm font-medium text-slate-700">{job.name}</p>
                     <p className="text-xs text-slate-400">{job.sourcePath}</p>
+                    {job.mode === 'history' && job.lastStatus === 'partial' && (
+                      <p className="text-xs text-amber-700">Синхронизация завершена; снимок истории не создан.</p>
+                    )}
                     {job.lastStatus === 'running' && (
                       <div className="mt-2 w-48">
                         <div className="flex justify-between text-[11px] text-slate-500 mb-1">
@@ -250,6 +328,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <p className="text-sm font-medium text-red-800">Обнаружены ошибки</p>
             <p className="text-xs text-red-600 mt-1">
               {errorJobs} {errorJobs === 1 ? 'задание завершилось' : 'заданий завершилось'} с ошибкой. Проверьте журнал для подробностей.
+            </p>
+          </div>
+        </div>
+      )}
+      {partialJobs > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3">
+          <i className="fa-solid fa-triangle-exclamation text-amber-600 mt-0.5"></i>
+          <div>
+            <p className="text-sm font-medium text-amber-900">Задания завершены частично</p>
+            <p className="text-xs text-amber-700 mt-1">
+              {partialJobs} синхронизаций завершились, но снимок истории не создан. Проверьте журнал.
             </p>
           </div>
         </div>

@@ -43,12 +43,34 @@ chmod 600 "$CREDENTIALS_FILE"
 
 # Проверка, не смонтировано ли уже
 if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
+    if ! MOUNT_INFO=$(findmnt -n -o SOURCE,FSTYPE,OPTIONS --mountpoint "$MOUNT_POINT"); then
+        log "ОШИБКА: Не удалось прочитать параметры монтирования $MOUNT_POINT"
+        exit 1
+    fi
+    read -r MOUNTED_SOURCE MOUNTED_TYPE MOUNTED_OPTIONS <<< "$MOUNT_INFO"
+    if [ "$MOUNTED_SOURCE" != "//$SMB_SERVER/$SMB_SHARE" ] || [ "$MOUNTED_TYPE" != "cifs" ]; then
+        log "ОШИБКА: В $MOUNT_POINT смонтирован неподходящий ресурс ($MOUNTED_SOURCE, тип $MOUNTED_TYPE)"
+        exit 1
+    fi
+    REQUIRED_OPTIONS=(iocharset=utf8 file_mode=0700 dir_mode=0700)
+    if [ -n "${SMB_VERSION:-}" ]; then
+        REQUIRED_OPTIONS+=("vers=$SMB_VERSION")
+    fi
+    for required_option in "${REQUIRED_OPTIONS[@]}"; do
+        case ",$MOUNTED_OPTIONS," in
+            *",$required_option,"*) ;;
+            *)
+                log "ОШИБКА: В монтировании $MOUNT_POINT отсутствует параметр $required_option"
+                exit 1
+                ;;
+        esac
+    done
     log "Ресурс уже смонтирован: //$SMB_SERVER/$SMB_SHARE → $MOUNT_POINT"
     exit 0
 fi
 
 # Монтирование
-MOUNT_OPTS="credentials=$CREDENTIALS_FILE,iocharset=utf8,file_mode=0700,dir_mode=0700,_netdev,nofail"
+MOUNT_OPTS="credentials=$CREDENTIALS_FILE,iocharset=utf8,file_mode=0700,dir_mode=0700,_netdev"
 
 # Дополнительные опции
 if [ -n "${SMB_VERSION:-}" ]; then
