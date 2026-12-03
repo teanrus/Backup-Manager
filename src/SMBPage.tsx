@@ -122,7 +122,7 @@ export const SMBPage: React.FC<SMBPageProps> = ({ config, onSave, onTest }) => {
       </div>
 
       <p className="text-xs text-slate-500">
-        Backend хранит пароль в локальном каталоге приложения с ограниченными правами доступа. При запуске задания ресурс подключается автоматически; нужны Linux, cifs-utils, rsync и smbclient.
+        Проверка подтверждает доступность SMB-ресурса через smbclient, но не монтирует его. CIFS подключается автоматически при запуске задания; сведения о месте на ресурсе доступны после монтирования. Backend хранит пароль локально с ограниченными правами доступа; нужны Linux, cifs-utils, rsync и smbclient.
       </p>
     </div>
   );

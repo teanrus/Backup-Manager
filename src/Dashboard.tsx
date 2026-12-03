@@ -198,7 +198,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="flex items-center gap-2">
               <div className={`w-2.5 h-2.5 rounded-full ${smbConfig.connected ? 'bg-green-500' : 'bg-amber-500'}`}></div>
               <span className={`text-sm font-medium ${smbConfig.connected ? 'text-green-700' : 'text-amber-700'}`}>
-                {smbConfig.connected ? 'Последняя проверка успешна' : 'Не проверено'}
+                {smbConfig.connected ? 'Проверка доступа к SMB успешна' : 'Доступ к SMB не проверен'}
               </span>
             </div>
             <div className="bg-slate-50 rounded-lg p-3 space-y-1.5">
@@ -214,7 +214,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
               ) : smbSpaceError ? (
                 <p className="text-xs text-red-700">{smbSpaceError}</p>
               ) : !smbSpace?.available ? (
-                <p className="text-xs text-slate-500">SMB не смонтирован; сведения о месте недоступны.</p>
+                <p className="text-xs text-slate-500">
+                  {smbConfig.connected
+                    ? 'Доступ к SMB проверен, но CIFS пока не смонтирован. Ресурс подключается при запуске задания; после этого здесь появятся сведения о месте.'
+                    : 'CIFS не смонтирован; сведения о месте появятся после подключения ресурса при запуске задания.'}
+                </p>
               ) : (
                 <div className="space-y-3">
                   <p className="text-center text-xs text-slate-500">
