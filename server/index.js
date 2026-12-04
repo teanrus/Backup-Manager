@@ -1504,6 +1504,70 @@ function requireAbsoluteSource(sourcePath) {
   return path.resolve(sourcePath);
 }
 
+function globPatternToRegex(pattern) {
+  let regex = '^';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const character = pattern[index];
+    if (character === '*') {
+      let end = index + 1;
+      while (pattern[end] === '*') end += 1;
+      if (end - index > 1 && pattern[end] === '/') {
+        regex += '(?:.*/)?';
+        index = end;
+      } else {
+        regex += end - index > 1 ? '.*' : '[^/]*';
+        index = end - 1;
+      }
+    } else if (character === '?') {
+      regex += '[^/]';
+    } else if (character === '[') {
+      let end = index + 1;
+      if (pattern[end] === '!' || pattern[end] === '^') end += 1;
+      if (pattern[end] === ']') end += 1;
+      const closingBracket = pattern.indexOf(']', end);
+      if (closingBracket === -1) {
+        regex += '\\[';
+      } else {
+        const characterClass = pattern.slice(index + 1, closingBracket).replace(/^!/, '^');
+        regex += `[${characterClass}]`;
+        index = closingBracket;
+      }
+    } else {
+      regex += /[\\^$.*+?()[\]{}|]/.test(character) ? `\\${character}` : character;
+    }
+  }
+  return new RegExp(`${regex}$`);
+}
+
+function compileRsyncExcludePattern(rawPattern) {
+  let pattern = rawPattern.trim();
+  if (!pattern) return null;
+  const directoryOnly = pattern.endsWith('/');
+  if (directoryOnly) pattern = pattern.slice(0, -1);
+  const anchored = pattern.startsWith('/');
+  if (anchored) pattern = pattern.slice(1);
+
+  const recursiveDirectoryPrefix = pattern.endsWith('/***') ? pattern.slice(0, -4) : null;
+  const patternRegex = globPatternToRegex(pattern);
+  const directoryPrefixRegex = recursiveDirectoryPrefix === null
+    ? null
+    : globPatternToRegex(recursiveDirectoryPrefix);
+  const pathPattern = pattern.includes('/') || pattern.includes('**');
+
+  return (relativePath, isDirectory) => {
+    if (directoryOnly && !isDirectory) return false;
+    const components = relativePath.split('/');
+    const candidates = anchored
+      ? [relativePath]
+      : pathPattern
+        ? components.map((_, index) => components.slice(index).join('/'))
+        : components;
+    return candidates.some(candidate =>
+      patternRegex.test(candidate) || (isDirectory && directoryPrefixRegex?.test(candidate)),
+    );
+  };
+}
+
 async function calculateSourceSize(sourcePaths) {
   if (!Array.isArray(sourcePaths) || sourcePaths.length === 0 || sourcePaths.length > 100) {
     const error = new Error('Выберите от одного до 100 исходных каталогов.');
@@ -1513,8 +1577,12 @@ async function calculateSourceSize(sourcePaths) {
   let bytes = 0;
   let files = 0;
   const directories = [];
+  const excludeMatchers = (state.settings.excludePatterns || [])
+    .filter(pattern => typeof pattern === 'string')
+    .map(compileRsyncExcludePattern)
+    .filter(Boolean);
 
-  async function walk(directory) {
+  async function walk(directory, relativeDirectory = '', selectedSource = false) {
     const resolved = await realpath(directory);
     const stats = await stat(resolved);
     if (!stats.isDirectory()) {
@@ -1522,12 +1590,18 @@ async function calculateSourceSize(sourcePaths) {
       error.status = 400;
       throw error;
     }
-    directories.push(resolved);
+    if (selectedSource) directories.push(resolved);
     for (const entry of await readdir(resolved, { withFileTypes: true })) {
       const entryPath = path.join(resolved, entry.name);
+      const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (!directCopyExcludedDirectories.has(entry.name)) await walk(entryPath);
-      } else if (entry.isFile() && !directCopyExcludedSuffixes.some(suffix => entry.name.endsWith(suffix))) {
+        if (!directCopyExcludedDirectories.has(entry.name) &&
+            !excludeMatchers.some(matches => matches(relativePath, true))) {
+          await walk(entryPath, relativePath);
+        }
+      } else if (entry.isFile() &&
+          !directCopyExcludedSuffixes.some(suffix => entry.name.endsWith(suffix)) &&
+          !excludeMatchers.some(matches => matches(relativePath, false))) {
         const entryStats = await lstat(entryPath);
         bytes += entryStats.size;
         files += 1;
@@ -1536,7 +1610,7 @@ async function calculateSourceSize(sourcePaths) {
   }
 
   for (const source of sourcePaths) {
-    await walk(requireAbsoluteSource(source));
+    await walk(requireAbsoluteSource(source), '', true);
   }
   return { bytes, files, directories };
 }
@@ -2088,7 +2162,9 @@ async function handleRequest(request, response) {
               const target = path.posix.join(destinationRoot, path.basename(source));
               await runCommand('rsync', [
                 '-aHAX', '--numeric-ids', '--info=progress2',
-                ...directCopyExcludeArgs, '--no-specials', '--no-devices',
+                ...directCopyExcludeArgs,
+                ...state.settings.excludePatterns.map(pattern => `--exclude=${pattern}`),
+                '--no-specials', '--no-devices',
                 '-e', sshTransport,
                 `${source}${path.sep}`, `${ssh.username}@${ssh.host}:${target}/`,
               ], {
@@ -2164,7 +2240,9 @@ async function handleRequest(request, response) {
             const target = path.join(destinationRoot, path.basename(source));
             await runCommand('rsync', [
               ...metadataArgs, '--no-links', '--info=progress2',
-              ...directCopyExcludeArgs, '--no-specials', '--no-devices',
+              ...directCopyExcludeArgs,
+              ...state.settings.excludePatterns.map(pattern => `--exclude=${pattern}`),
+              '--no-specials', '--no-devices',
               `${source}${path.sep}`, `${target}${path.sep}`,
             ], {
               onStderr(chunk) {

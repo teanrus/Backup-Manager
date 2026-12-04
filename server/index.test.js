@@ -491,25 +491,101 @@ test('direct-copy source size calculates regular files in selected directories',
   await mkdir(path.join(sourceRoot, 'nested'), { recursive: true });
   await mkdir(path.join(sourceRoot, '.cache'), { recursive: true });
   await mkdir(path.join(sourceRoot, 'lost+found'), { recursive: true });
+  await mkdir(path.join(sourceRoot, 'thinclient_drives'), { recursive: true });
   await writeFile(path.join(sourceRoot, 'small.bin'), Buffer.alloc(128));
   await writeFile(path.join(sourceRoot, 'nested', 'large.bin'), Buffer.alloc(512));
   await writeFile(path.join(sourceRoot, '.cache', 'cached.bin'), Buffer.alloc(1024));
   await writeFile(path.join(sourceRoot, 'nested', 'unfinished.tmp'), Buffer.alloc(2048));
   await writeFile(path.join(sourceRoot, 'lost+found', 'recovered.bin'), Buffer.alloc(4096));
+  await writeFile(path.join(sourceRoot, 'thinclient_drives', 'redirected-drive.bin'), Buffer.alloc(8192));
 
-  const response = await apiRequest(`${baseUrl}/api/direct-copy/source-size`, {
-    method: 'POST',
+  const thinclientDrivesPath = path.join(sourceRoot, 'thinclient_drives');
+  await chmod(thinclientDrivesPath, 0);
+  try {
+    const response = await apiRequest(`${baseUrl}/api/direct-copy/source-size`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sources: [sourceRoot] }),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.files, 2);
+    assert.equal(result.bytes, 640);
+  } finally {
+    await chmod(thinclientDrivesPath, 0o700);
+  }
+});
+
+test('direct-copy size and SSH/USB transfers apply configured exclusion masks', async () => {
+  const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+  const originalSettings = state.settings;
+  const settings = { ...originalSettings, excludePatterns: ['custom-copy-ignore-*'] };
+  const settingsResponse = await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sources: [sourceRoot] }),
+    body: JSON.stringify(settings),
   });
-  assert.equal(response.status, 200);
-  const result = await response.json();
-  assert.equal(result.files, 2);
-  assert.equal(result.bytes, 640);
+  assert.equal(settingsResponse.status, 200);
+
+  const sourcePath = path.join(dataDir, 'direct-copy-configured-excludes');
+  const sshDestination = path.join(dataDir, 'ssh-exclusion-destination');
+  try {
+    await mkdir(mockUsbMountPoint, { recursive: true });
+    await mkdir(path.join(sourcePath, 'custom-copy-ignore-private'), { recursive: true });
+    await mkdir(path.join(sourcePath, 'visible-nested'), { recursive: true });
+    await writeFile(path.join(sourcePath, 'keep.txt'), 'keep');
+    await writeFile(path.join(sourcePath, 'custom-copy-ignore-private', 'skip.txt'), 'skip this');
+    await writeFile(path.join(sourcePath, 'visible-nested', 'nested.txt'), 'nested');
+
+    const sizeResponse = await apiRequest(`${baseUrl}/api/direct-copy/source-size`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sources: [sourcePath] }),
+    });
+    assert.equal(sizeResponse.status, 200);
+    assert.deepEqual(await sizeResponse.json(), { bytes: 10, files: 2 });
+
+    for (const [endpoint, body] of [
+      ['/api/direct-copy/usb/copy', { sources: [sourcePath], device: '/dev/sdb' }],
+      ['/api/direct-copy/ssh', {
+        sources: [sourcePath],
+        host: 'files.example.local',
+        username: 'backup-user',
+        password: 'test-secret',
+        destination: sshDestination,
+      }],
+    ]) {
+      await writeFile(path.join(dataDir, 'rsync-args.txt'), '');
+      await writeFile(path.join(dataDir, 'rsync-invocations.txt'), '');
+      const startResponse = await apiRequest(`${baseUrl}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(startResponse.status, 202);
+      const started = await startResponse.json();
+      let status = started;
+      for (let attempt = 0; attempt < 50 && status.status === 'running'; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        status = await (await apiRequest(`${baseUrl}/api/direct-copy/status?id=${started.id}`)).json();
+      }
+      assert.equal(status.status, 'success');
+      const rsyncArgs = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
+      assert.ok(rsyncArgs.includes('--exclude=custom-copy-ignore-*'));
+      assert.equal((await readFile(path.join(dataDir, 'rsync-invocations.txt'), 'utf8')).trim().split('\n').length, 1);
+    }
+  } finally {
+    await apiRequest(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(originalSettings),
+    });
+    await rm(sshDestination, { recursive: true, force: true });
+  }
 });
 
 test('USB device listing includes USB disks with RM=false and partition mountpoints', async () => {
-  await mkdir(mockUsbMountPoint);
+  await mkdir(mockUsbMountPoint, { recursive: true });
   const response = await apiRequest(`${baseUrl}/api/direct-copy/usb/devices`);
   assert.equal(response.status, 200);
   const { devices } = await response.json();
