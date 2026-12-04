@@ -514,6 +514,31 @@ test('USB device listing includes USB disks with RM=false and partition mountpoi
   assert.deepEqual(devices[0].mountPoints, [mockUsbMountPoint]);
 });
 
+test('USB copy does not ask rsync to preserve file ownership', async () => {
+  const sourcePath = path.join(dataDir, 'usb-copy-source');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'payload.txt'), 'USB backup');
+  await mkdir(mockUsbMountPoint, { recursive: true });
+  await writeFile(path.join(dataDir, 'rsync-args.txt'), '');
+
+  const startResponse = await apiRequest(`${baseUrl}/api/direct-copy/usb/copy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sources: [sourcePath], device: '/dev/sdb' }),
+  });
+  assert.equal(startResponse.status, 202);
+  const started = await startResponse.json();
+  let status = started;
+  for (let attempt = 0; attempt < 50 && status.status === 'running'; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    status = await (await apiRequest(`${baseUrl}/api/direct-copy/status?id=${started.id}`)).json();
+  }
+  assert.equal(status.status, 'success');
+  const rsyncArgs = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
+  assert.ok(rsyncArgs.includes('--no-owner'));
+  assert.ok(rsyncArgs.includes('--no-group'));
+});
+
 test('SSH destination check accepts a writable path containing spaces and quotes', async () => {
   const destination = path.join(dataDir, "ssh destination's parent");
   try {

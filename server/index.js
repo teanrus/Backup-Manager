@@ -2150,7 +2150,7 @@ async function handleRequest(request, response) {
           for (const source of sourceResult.directories) {
             const target = path.join(destinationRoot, path.basename(source));
             await runCommand('rsync', [
-              '-aHAX', '--numeric-ids', '--info=progress2',
+              '-aHAX', '--numeric-ids', '--no-owner', '--no-group', '--info=progress2',
               '--exclude=.cache/', '--exclude=.cache/**', '--exclude=cache/', '--exclude=Cache/',
               '--exclude=' + '*.tmp', '--exclude=' + '*.temp', '--exclude=' + '*.part',
               '--exclude=lost+found/', '--no-specials', '--no-devices',
