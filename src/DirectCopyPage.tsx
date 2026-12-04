@@ -241,7 +241,10 @@ export const DirectCopyPage: React.FC = () => {
         <p className="text-sm text-slate-600">
           Копируемые данные: <b>{formatSize(sourceBytes)}</b>; файлов: <b>{sourceFiles}</b>
         </p>
-        <p className="text-xs text-slate-500">Исключаются временные файлы, кэш-каталоги, сокеты и специальные устройства.</p>
+        <p className="text-xs text-slate-500">
+          Исключаются временные файлы, кэш-каталоги, сокеты и специальные устройства.
+          {mode === 'usb' && ' Символические ссылки и владельцы/группы не переносятся; для совместимости с exFAT/NTFS и другими ФС без POSIX-метаданных также не сохраняются права, ACL и расширенные атрибуты.'}
+        </p>
       </section>
 
       {mode === 'ssh' && (

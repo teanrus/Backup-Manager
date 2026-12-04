@@ -489,8 +489,13 @@ test('local directory picker lists directories and resolves symlink paths', asyn
 test('direct-copy source size calculates regular files in selected directories', async () => {
   const sourceRoot = path.join(dataDir, 'direct-copy-source');
   await mkdir(path.join(sourceRoot, 'nested'), { recursive: true });
+  await mkdir(path.join(sourceRoot, '.cache'), { recursive: true });
+  await mkdir(path.join(sourceRoot, 'lost+found'), { recursive: true });
   await writeFile(path.join(sourceRoot, 'small.bin'), Buffer.alloc(128));
   await writeFile(path.join(sourceRoot, 'nested', 'large.bin'), Buffer.alloc(512));
+  await writeFile(path.join(sourceRoot, '.cache', 'cached.bin'), Buffer.alloc(1024));
+  await writeFile(path.join(sourceRoot, 'nested', 'unfinished.tmp'), Buffer.alloc(2048));
+  await writeFile(path.join(sourceRoot, 'lost+found', 'recovered.bin'), Buffer.alloc(4096));
 
   const response = await apiRequest(`${baseUrl}/api/direct-copy/source-size`, {
     method: 'POST',
@@ -514,7 +519,7 @@ test('USB device listing includes USB disks with RM=false and partition mountpoi
   assert.deepEqual(devices[0].mountPoints, [mockUsbMountPoint]);
 });
 
-test('USB copy does not ask rsync to preserve file ownership', async () => {
+test('USB copy uses portable options for exFAT and skips metadata and symlinks', async () => {
   const sourcePath = path.join(dataDir, 'usb-copy-source');
   await mkdir(sourcePath);
   await writeFile(path.join(sourcePath, 'payload.txt'), 'USB backup');
@@ -535,8 +540,10 @@ test('USB copy does not ask rsync to preserve file ownership', async () => {
   }
   assert.equal(status.status, 'success');
   const rsyncArgs = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
-  assert.ok(rsyncArgs.includes('--no-owner'));
-  assert.ok(rsyncArgs.includes('--no-group'));
+  assert.ok(rsyncArgs.includes('-rt'));
+  assert.ok(!rsyncArgs.includes('-aHAX'));
+  assert.ok(!rsyncArgs.includes('--numeric-ids'));
+  assert.ok(rsyncArgs.includes('--no-links'));
 });
 
 test('SSH destination check accepts a writable path containing spaces and quotes', async () => {

@@ -19,6 +19,17 @@ const maxDeletionPreviewItems = 1000;
 const machineUsageCacheTtlMs = 30_000;
 const stateSchemaVersion = 2;
 const requiredCifsOptions = ['iocharset=utf8', 'file_mode=0700', 'dir_mode=0700'];
+const directCopyExcludedDirectories = new Set(['.cache', 'cache', 'Cache', 'lost+found']);
+const directCopyExcludedSuffixes = ['.tmp', '.temp', '.part'];
+const directCopyExcludeArgs = [
+  '--exclude=.cache/',
+  '--exclude=.cache/**',
+  '--exclude=cache/',
+  '--exclude=Cache/',
+  ...directCopyExcludedSuffixes.map(suffix => `--exclude=*${suffix}`),
+  '--exclude=lost+found/',
+];
+const usbFilesystemsWithPosixMetadata = new Set(['ext2', 'ext3', 'ext4', 'btrfs', 'xfs', 'f2fs']);
 const defaultExcludePatterns = [
   '.*',
   '/thinclient_drives/***',
@@ -1515,8 +1526,8 @@ async function calculateSourceSize(sourcePaths) {
     for (const entry of await readdir(resolved, { withFileTypes: true })) {
       const entryPath = path.join(resolved, entry.name);
       if (entry.isDirectory()) {
-        await walk(entryPath);
-      } else if (entry.isFile()) {
+        if (!directCopyExcludedDirectories.has(entry.name)) await walk(entryPath);
+      } else if (entry.isFile() && !directCopyExcludedSuffixes.some(suffix => entry.name.endsWith(suffix))) {
         const entryStats = await lstat(entryPath);
         bytes += entryStats.size;
         files += 1;
@@ -2077,9 +2088,7 @@ async function handleRequest(request, response) {
               const target = path.posix.join(destinationRoot, path.basename(source));
               await runCommand('rsync', [
                 '-aHAX', '--numeric-ids', '--info=progress2',
-                '--exclude=.cache/', '--exclude=.cache/**', '--exclude=cache/', '--exclude=Cache/',
-                '--exclude=' + '*.tmp', '--exclude=' + '*.temp', '--exclude=' + '*.part',
-                '--exclude=lost+found/', '--no-specials', '--no-devices',
+                ...directCopyExcludeArgs, '--no-specials', '--no-devices',
                 '-e', sshTransport,
                 `${source}${path.sep}`, `${ssh.username}@${ssh.host}:${target}/`,
               ], {
@@ -2147,13 +2156,15 @@ async function handleRequest(request, response) {
       void (async () => {
         try {
           let completedSources = 0;
+          const filesystem = (device.filesystem || '').toLowerCase();
+          const metadataArgs = usbFilesystemsWithPosixMetadata.has(filesystem)
+            ? ['-aHAX', '--no-owner', '--no-group']
+            : ['-rt'];
           for (const source of sourceResult.directories) {
             const target = path.join(destinationRoot, path.basename(source));
             await runCommand('rsync', [
-              '-aHAX', '--numeric-ids', '--no-owner', '--no-group', '--info=progress2',
-              '--exclude=.cache/', '--exclude=.cache/**', '--exclude=cache/', '--exclude=Cache/',
-              '--exclude=' + '*.tmp', '--exclude=' + '*.temp', '--exclude=' + '*.part',
-              '--exclude=lost+found/', '--no-specials', '--no-devices',
+              ...metadataArgs, '--no-links', '--info=progress2',
+              ...directCopyExcludeArgs, '--no-specials', '--no-devices',
               `${source}${path.sep}`, `${target}${path.sep}`,
             ], {
               onStderr(chunk) {
