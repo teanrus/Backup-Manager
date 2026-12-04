@@ -13,6 +13,7 @@ let dataDir;
 let backend;
 let staleMountPoint;
 let mockSmbMountPoint;
+let mockUsbMountPoint;
 let readonlyMountPoint;
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const testToken = 'test-api-token';
@@ -65,6 +66,7 @@ before(async () => {
   }));
   staleMountPoint = path.join(dataDir, 'stale-mount');
   mockSmbMountPoint = path.join(dataDir, 'mock-mounted-smb');
+  mockUsbMountPoint = path.join(dataDir, 'mock-mounted-usb');
   readonlyMountPoint = '/proc';
   const mockBinDir = path.join(dataDir, 'bin');
   await mkdir(mockBinDir);
@@ -75,6 +77,12 @@ before(async () => {
   );
   await writeFile(path.join(mockBinDir, 'mount.cifs'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$MOUNT_CIFS_ARGS_LOG"\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(mockBinDir, 'smbclient'), '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "mock smbclient 1.0\\n"; fi\nexit 0\n', { mode: 0o755 });
+  await writeFile(path.join(mockBinDir, 'lsblk'), '#!/bin/sh\nprintf "%s\\n" "$MOCK_LSBLK_JSON"\n', { mode: 0o755 });
+  await writeFile(
+    path.join(mockBinDir, 'sshpass'),
+    '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n  case "$1" in\n    -f|-p|-o) shift 2 ;;\n    ssh) shift ;;\n    *) shift; exec bash -c "$1" ;;\n  esac\ndone\nexit 2\n',
+    { mode: 0o755 },
+  );
   await writeFile(path.join(mockBinDir, 'systemctl'), '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "systemd 1.0\\n"; elif [ "$1" = "is-system-running" ]; then printf "running\\n"; fi\nexit 0\n', { mode: 0o755 });
   await writeFile(
     path.join(mockBinDir, 'rsync'),
@@ -155,6 +163,26 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
       RSYNC_ERROR_PATH: '/mock/destination/папка с ошибкой',
       MOCK_STALE_MOUNTPOINT: staleMountPoint,
       MOCK_SMB_MOUNTPOINT: mockSmbMountPoint,
+      MOCK_LSBLK_JSON: JSON.stringify({
+        blockdevices: [{
+          name: 'sdb',
+          path: '/dev/sdb',
+          type: 'disk',
+          size: 1000000,
+          rm: false,
+          tran: 'usb',
+          ro: false,
+          model: 'USB storage',
+          serial: 'test-usb',
+          mountpoints: [null],
+          children: [{
+            name: 'sdb1',
+            type: 'part',
+            fstype: 'exfat',
+            mountpoints: [mockUsbMountPoint],
+          }],
+        }],
+      }),
       MOCK_READONLY_MOUNTPOINT: readonlyMountPoint,
       PATH: `${mockBinDir}:${process.env.PATH || ''}`,
     },
@@ -473,6 +501,39 @@ test('direct-copy source size calculates regular files in selected directories',
   const result = await response.json();
   assert.equal(result.files, 2);
   assert.equal(result.bytes, 640);
+});
+
+test('USB device listing includes USB disks with RM=false and partition mountpoints', async () => {
+  await mkdir(mockUsbMountPoint);
+  const response = await apiRequest(`${baseUrl}/api/direct-copy/usb/devices`);
+  assert.equal(response.status, 200);
+  const { devices } = await response.json();
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].path, '/dev/sdb');
+  assert.equal(devices[0].filesystem, 'exfat');
+  assert.deepEqual(devices[0].mountPoints, [mockUsbMountPoint]);
+});
+
+test('SSH destination check accepts a writable path containing spaces and quotes', async () => {
+  const destination = path.join(dataDir, "ssh destination's parent");
+  try {
+    const response = await apiRequest(`${baseUrl}/api/direct-copy/ssh/check-destination`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        host: 'files.example.local',
+        username: 'backup-user',
+        password: 'test-secret',
+        destination,
+      }),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.destination, path.join(destination, os.hostname()));
+    await stat(result.destination);
+  } finally {
+    await rm(destination, { recursive: true, force: true });
+  }
 });
 
 test('backup treats a directory on the root filesystem as an unmounted mountpoint', async () => {

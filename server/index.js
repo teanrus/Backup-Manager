@@ -1578,7 +1578,7 @@ function validateSshRequest(body) {
 }
 
 function listUsbDevices() {
-  const result = spawnSync('lsblk', ['-J', '-b', '-o', 'NAME,KNAME,PATH,TYPE,SIZE,FSTYPE,MOUNTPOINTS,RM,RO,MODEL,SERIAL'], {
+  const result = spawnSync('lsblk', ['-J', '-b', '-o', 'NAME,KNAME,PATH,TYPE,SIZE,FSTYPE,MOUNTPOINTS,RM,RO,MODEL,SERIAL,TRAN'], {
     encoding: 'utf8',
   });
   if (result.status !== 0) {
@@ -1590,15 +1590,25 @@ function listUsbDevices() {
   const devices = [];
   const visit = (items) => {
     for (const item of items || []) {
-      if (item.type === 'disk' && item.rm === true) {
+      if (item.type === 'disk' && (item.rm === true || item.tran === 'usb')) {
+        const mountPoints = [];
+        let filesystem = item.fstype || null;
+        const collectMountPoints = (partition) => {
+          if (Array.isArray(partition.mountpoints)) {
+            mountPoints.push(...partition.mountpoints.filter(Boolean));
+          }
+          if (!filesystem && partition.fstype) filesystem = partition.fstype;
+          for (const child of partition.children || []) collectMountPoints(child);
+        };
+        collectMountPoints(item);
         devices.push({
           name: item.name,
           path: item.path || `/dev/${item.name}`,
           model: (item.model || 'USB накопитель').trim(),
           serial: (item.serial || '').trim(),
           sizeBytes: Number(item.size || 0),
-          filesystem: item.fstype || null,
-          mountPoints: (item.mountpoints || []).filter(Boolean),
+          filesystem,
+          mountPoints: [...new Set(mountPoints)],
           readonly: item.ro === true,
           removable: true,
         });
@@ -2018,7 +2028,7 @@ async function handleRequest(request, response) {
       }
       const destinationRoot = path.posix.join(destination, getHostname());
       await withTemporarySshPassword(ssh.password, async passwordFile => {
-        const remoteCommand = `mkdir -p -- ${shellEscape(destinationRoot)} && test -w -- ${shellEscape(destinationRoot)}`;
+        const remoteCommand = `mkdir -p -- ${shellEscape(destinationRoot)} && test -w ${shellEscape(destinationRoot)}`;
         await runCommand('sshpass', [
           '-f', passwordFile,
           'ssh', '-p', String(ssh.port),
@@ -2055,7 +2065,7 @@ async function handleRequest(request, response) {
       void (async () => {
         try {
           await withTemporarySshPassword(ssh.password, async passwordFile => {
-            const remoteCommand = `mkdir -p -- ${shellEscape(destinationRoot)} && test -w -- ${shellEscape(destinationRoot)}`;
+            const remoteCommand = `mkdir -p -- ${shellEscape(destinationRoot)} && test -w ${shellEscape(destinationRoot)}`;
             await runCommand('sshpass', [
               '-f', passwordFile, 'ssh', '-p', String(ssh.port),
               '-o', 'BatchMode=no', '-o', 'ConnectTimeout=15',
