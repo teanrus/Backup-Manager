@@ -6,6 +6,7 @@ import path from 'node:path';
 const repository = 'teanrus/Backup-Manager';
 const releaseTag = 'dist';
 const releaseApiUrl = `https://api.github.com/repos/${repository}/releases/tags/${releaseTag}`;
+const releaseAssetsUrl = `https://github.com/${repository}/releases/expanded_assets/${releaseTag}`;
 const releasePageUrl = `https://github.com/${repository}/releases/tag/${releaseTag}`;
 const maxPackageBytes = 250 * 1024 * 1024;
 const checksumManifestName = 'SHA256SUMS';
@@ -85,6 +86,41 @@ export function selectReleaseAsset(release, format) {
   return candidates[0];
 }
 
+export function parseReleaseAssetsPage(html) {
+  const assetLinkPattern = /<a\b[^>]*\bhref=["'](?:https:\/\/github\.com)?\/teanrus\/Backup-Manager\/releases\/download\/dist\/([^"'?#]+)["'][^>]*>/gi;
+  const assets = [...html.matchAll(assetLinkPattern)]
+    .map(([, name]) => ({ name: decodeURIComponent(name) }));
+  return { tag_name: releaseTag, draft: false, assets };
+}
+
+export async function fetchReleaseMetadata(request = fetch) {
+  const response = await request(releaseApiUrl, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Backup-Manager',
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status !== 403) {
+    if (!response.ok) {
+      throw new Error(`GitHub вернул HTTP ${response.status} при проверке Release ${releaseTag}.`);
+    }
+    return response.json();
+  }
+
+  const fallbackResponse = await request(releaseAssetsUrl, {
+    headers: {
+      Accept: 'text/html',
+      'User-Agent': 'Backup-Manager',
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!fallbackResponse.ok) {
+    throw new Error(`GitHub API вернул HTTP 403 при проверке Release ${releaseTag}; резервный список файлов вернул HTTP ${fallbackResponse.status}.`);
+  }
+  return parseReleaseAssetsPage(await fallbackResponse.text());
+}
+
 export function getInstalledPackage() {
   const debVersion = runQuery('dpkg-query', ['-W', '-f=${Version}', 'backup-manager']);
   if (debVersion) {
@@ -117,17 +153,7 @@ export function getInstalledPackage() {
 
 export async function checkForUpdate() {
   const installed = getInstalledPackage();
-  const response = await fetch(releaseApiUrl, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'Backup-Manager',
-    },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) {
-    throw new Error(`GitHub вернул HTTP ${response.status} при проверке Release ${releaseTag}.`);
-  }
-  const release = await response.json();
+  const release = await fetchReleaseMetadata();
   const asset = selectReleaseAsset(release, installed.format);
   const latestVersion = asset.version;
   const updateAvailable = comparePackageVersions(latestVersion, installed.currentVersion) > 0;

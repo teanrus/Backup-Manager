@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { comparePackageVersions, parseDebMetadata, selectReleaseAsset, verifyPackageChecksum } from './updater.js';
+import {
+  comparePackageVersions,
+  fetchReleaseMetadata,
+  parseDebMetadata,
+  parseReleaseAssetsPage,
+  selectReleaseAsset,
+  verifyPackageChecksum,
+} from './updater.js';
 
 test('package versions compare application version and package release numerically', () => {
   assert.equal(comparePackageVersions('3.2.2-10', '3.2.2-9'), 1);
@@ -39,6 +46,34 @@ test('update selection rejects wrong release tag and missing package assets', ()
     tag_name: 'dist',
     assets: [{ name: 'backup-manager_3.2.2-8_all.deb' }],
   }, 'deb'), /не найден файл контрольных сумм SHA256SUMS/);
+});
+
+test('release assets fallback parses the public GitHub assets page', () => {
+  const release = parseReleaseAssetsPage(`
+    <a href="/teanrus/Backup-Manager/releases/download/dist/backup-manager_3.2.4-5_all.deb">package</a>
+    <a href="https://github.com/teanrus/Backup-Manager/releases/download/dist/SHA256SUMS">checksums</a>
+    <a href="/teanrus/Backup-Manager/archive/refs/tags/dist.zip">source</a>
+  `);
+  assert.deepEqual(selectReleaseAsset(release, 'deb'), {
+    name: 'backup-manager_3.2.4-5_all.deb',
+    version: '3.2.4-5',
+  });
+});
+
+test('release metadata falls back to the public assets page after GitHub API 403', async () => {
+  const requestedUrls = [];
+  const release = await fetchReleaseMetadata(async url => {
+    requestedUrls.push(String(url));
+    if (requestedUrls.length === 1) return new Response('rate limit exceeded', { status: 403 });
+    return new Response(
+      '<a href="/teanrus/Backup-Manager/releases/download/dist/backup-manager_3.2.4-5_all.deb"></a>' +
+      '<a href="/teanrus/Backup-Manager/releases/download/dist/SHA256SUMS"></a>',
+      { status: 200 },
+    );
+  });
+  assert.equal(requestedUrls.length, 2);
+  assert.match(requestedUrls[1], /\/releases\/expanded_assets\/dist$/);
+  assert.equal(selectReleaseAsset(release, 'deb').version, '3.2.4-5');
 });
 
 test('DEB metadata parsing handles the labeled output of dpkg-deb --field', () => {
