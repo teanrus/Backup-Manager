@@ -458,6 +458,23 @@ test('local directory picker lists directories and resolves symlink paths', asyn
   assert.equal((await symlinkResponse.json()).path, path.join(pickerRoot, 'Documents'));
 });
 
+test('direct-copy source size calculates regular files in selected directories', async () => {
+  const sourceRoot = path.join(dataDir, 'direct-copy-source');
+  await mkdir(path.join(sourceRoot, 'nested'), { recursive: true });
+  await writeFile(path.join(sourceRoot, 'small.bin'), Buffer.alloc(128));
+  await writeFile(path.join(sourceRoot, 'nested', 'large.bin'), Buffer.alloc(512));
+
+  const response = await apiRequest(`${baseUrl}/api/direct-copy/source-size`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sources: [sourceRoot] }),
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.files, 2);
+  assert.equal(result.bytes, 640);
+});
+
 test('backup treats a directory on the root filesystem as an unmounted mountpoint', async () => {
   const sourcePath = path.join(dataDir, 'documents');
   await mkdir(sourcePath);

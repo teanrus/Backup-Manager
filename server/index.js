@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { access, chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, unlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lchown, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1481,6 +1481,151 @@ async function listLocalDirectories(requestedPath) {
   return { path: directoryPath, directories };
 }
 
+const directCopyStatuses = new Map();
+
+function requireAbsoluteSource(sourcePath) {
+  if (typeof sourcePath !== 'string' || sourcePath.length > 4096 ||
+      sourcePath.includes('\0') || !path.isAbsolute(sourcePath)) {
+    const error = new Error('Путь источника должен быть допустимым абсолютным путём.');
+    error.status = 400;
+    throw error;
+  }
+  return path.resolve(sourcePath);
+}
+
+async function calculateSourceSize(sourcePaths) {
+  if (!Array.isArray(sourcePaths) || sourcePaths.length === 0 || sourcePaths.length > 100) {
+    const error = new Error('Выберите от одного до 100 исходных каталогов.');
+    error.status = 400;
+    throw error;
+  }
+  let bytes = 0;
+  let files = 0;
+  const directories = [];
+
+  async function walk(directory) {
+    const resolved = await realpath(directory);
+    const stats = await stat(resolved);
+    if (!stats.isDirectory()) {
+      const error = new Error(`Источник «${directory}» не является каталогом.`);
+      error.status = 400;
+      throw error;
+    }
+    directories.push(resolved);
+    for (const entry of await readdir(resolved, { withFileTypes: true })) {
+      const entryPath = path.join(resolved, entry.name);
+      if (entry.isDirectory()) {
+        await walk(entryPath);
+      } else if (entry.isFile()) {
+        const entryStats = await lstat(entryPath);
+        bytes += entryStats.size;
+        files += 1;
+      }
+    }
+  }
+
+  for (const source of sourcePaths) {
+    await walk(requireAbsoluteSource(source));
+  }
+  return { bytes, files, directories };
+}
+
+function getHostname() {
+  return os.hostname().trim().replace(/[^\w.-]/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'backup-host';
+}
+
+async function withTemporarySshPassword(password, operation) {
+  if (typeof password !== 'string' || password.length === 0 || password.length > 4096) {
+    const error = new Error('Укажите пароль SSH.');
+    error.status = 400;
+    throw error;
+  }
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'backup-manager-ssh-'));
+  const passwordFile = path.join(tempDirectory, 'password');
+  try {
+    await writeFile(passwordFile, `${password}\n`, { mode: 0o600 });
+    await chmod(passwordFile, 0o600);
+    return await operation(passwordFile);
+  } finally {
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+}
+
+function shellEscape(value) {
+  return `'${String(value).replace(/'/g, `'\"'\"'`)}'`;
+}
+
+function validateSshRequest(body) {
+  const host = typeof body.host === 'string' ? body.host.trim() : '';
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const port = Number(body.port ?? 22);
+  if (!host || host.length > 253 || /[\r\n\s]/.test(host)) {
+    const error = new Error('Укажите корректный IP-адрес или имя целевого ПК.');
+    error.status = 400;
+    throw error;
+  }
+  if (!username || username.length > 128 || !/^[A-Za-z_][A-Za-z0-9_.-]*\$?$/.test(username)) {
+    const error = new Error('Укажите корректное имя пользователя SSH.');
+    error.status = 400;
+    throw error;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    const error = new Error('Порт SSH должен быть числом от 1 до 65535.');
+    error.status = 400;
+    throw error;
+  }
+  return { host, username, port, password: body.password, destination: body.destination };
+}
+
+function listUsbDevices() {
+  const result = spawnSync('lsblk', ['-J', '-b', '-o', 'NAME,KNAME,PATH,TYPE,SIZE,FSTYPE,MOUNTPOINTS,RM,RO,MODEL,SERIAL'], {
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) {
+    const error = new Error('Не удалось получить список USB-накопителей.');
+    error.status = 500;
+    throw error;
+  }
+  const parsed = JSON.parse(result.stdout || '{"blockdevices":[]}');
+  const devices = [];
+  const visit = (items) => {
+    for (const item of items || []) {
+      if (item.type === 'disk' && item.rm === true) {
+        devices.push({
+          name: item.name,
+          path: item.path || `/dev/${item.name}`,
+          model: (item.model || 'USB накопитель').trim(),
+          serial: (item.serial || '').trim(),
+          sizeBytes: Number(item.size || 0),
+          filesystem: item.fstype || null,
+          mountPoints: (item.mountpoints || []).filter(Boolean),
+          readonly: item.ro === true,
+          removable: true,
+        });
+      }
+      visit(item.children);
+    }
+  };
+  visit(parsed.blockdevices);
+  return devices;
+}
+
+function requireUsbDevice(devicePath) {
+  const devices = listUsbDevices();
+  const device = devices.find(item => item.path === devicePath);
+  if (!device) {
+    const error = new Error('Выберите примонтированный съёмный USB-накопитель.');
+    error.status = 400;
+    throw error;
+  }
+  if (device.mountPoints.length === 0) {
+    const error = new Error('USB-накопитель должен быть примонтирован перед копированием.');
+    error.status = 409;
+    throw error;
+  }
+  return device;
+}
+
 setInterval(() => {
   const now = new Date();
   const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
@@ -1819,6 +1964,263 @@ async function handleRequest(request, response) {
         machineName: space.machineName,
         machineUsedBytes: space.machineUsedBytes,
       });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/direct-copy/source-size') {
+      const body = await readJson(request);
+      const result = await calculateSourceSize(body.sources);
+      return sendJson(response, 200, { bytes: result.bytes, files: result.files });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/direct-copy/usb/devices') {
+      const devices = listUsbDevices();
+      const enriched = await Promise.all(devices.map(async device => {
+        if (device.mountPoints.length === 0) return { ...device, freeBytes: 0, totalBytes: device.sizeBytes };
+        try {
+          const space = await statfs(device.mountPoints[0]);
+          const blockSize = Number(space.bsize || 0);
+          return {
+            ...device,
+            freeBytes: Number(space.bfree || 0) * blockSize,
+            totalBytes: Number(space.blocks || 0) * blockSize,
+          };
+        } catch {
+          return { ...device, freeBytes: 0, totalBytes: device.sizeBytes };
+        }
+      }));
+      return sendJson(response, 200, { devices: enriched });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/direct-copy/ssh/test') {
+      const body = await readJson(request);
+      const ssh = validateSshRequest(body);
+      await withTemporarySshPassword(ssh.password, async passwordFile => {
+        await runCommand('sshpass', [
+          '-f', passwordFile,
+          'ssh', '-p', String(ssh.port),
+          '-o', 'BatchMode=no',
+          '-o', 'ConnectTimeout=10',
+          '-o', 'StrictHostKeyChecking=accept-new',
+          `${ssh.username}@${ssh.host}`, 'true',
+        ]);
+      });
+      return sendJson(response, 200, { available: true });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/direct-copy/ssh/check-destination') {
+      const body = await readJson(request);
+      const ssh = validateSshRequest(body);
+      const destination = typeof ssh.destination === 'string' ? ssh.destination.trim() : '';
+      if (!destination || destination.length > 4096 || !path.posix.isAbsolute(destination)) {
+        const error = new Error('Назначение должно быть абсолютным каталогом на целевом ПК.');
+        error.status = 400;
+        throw error;
+      }
+      const destinationRoot = path.posix.join(destination, getHostname());
+      await withTemporarySshPassword(ssh.password, async passwordFile => {
+        const remoteCommand = `mkdir -p -- ${shellEscape(destinationRoot)} && test -w -- ${shellEscape(destinationRoot)}`;
+        await runCommand('sshpass', [
+          '-f', passwordFile,
+          'ssh', '-p', String(ssh.port),
+          '-o', 'BatchMode=no',
+          '-o', 'ConnectTimeout=10',
+          '-o', 'StrictHostKeyChecking=accept-new',
+          `${ssh.username}@${ssh.host}`, remoteCommand,
+        ]);
+      });
+      return sendJson(response, 200, { available: true, destination: destinationRoot });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/direct-copy/ssh') {
+      const body = await readJson(request);
+      const ssh = validateSshRequest(body);
+      const destination = typeof ssh.destination === 'string' ? ssh.destination.trim() : '';
+      if (!destination || !path.posix.isAbsolute(destination)) {
+        const error = new Error('Назначение должно быть абсолютным каталогом на целевом ПК.');
+        error.status = 400;
+        throw error;
+      }
+      const sourceResult = await calculateSourceSize(body.sources);
+      const operationId = randomUUID();
+      const destinationRoot = path.posix.join(destination, getHostname());
+      directCopyStatuses.set(operationId, {
+        id: operationId,
+        type: 'ssh',
+        status: 'running',
+        progress: 0,
+        message: 'Подключение по SSH…',
+        bytes: sourceResult.bytes,
+      });
+
+      void (async () => {
+        try {
+          await withTemporarySshPassword(ssh.password, async passwordFile => {
+            const remoteCommand = `mkdir -p -- ${shellEscape(destinationRoot)} && test -w -- ${shellEscape(destinationRoot)}`;
+            await runCommand('sshpass', [
+              '-f', passwordFile, 'ssh', '-p', String(ssh.port),
+              '-o', 'BatchMode=no', '-o', 'ConnectTimeout=15',
+              '-o', 'StrictHostKeyChecking=accept-new',
+              `${ssh.username}@${ssh.host}`, remoteCommand,
+            ]);
+            const sshTransport = `sshpass -f ${shellEscape(passwordFile)} ssh -p ${ssh.port} -o BatchMode=no -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15`;
+            for (const source of sourceResult.directories) {
+              const target = path.posix.join(destinationRoot, path.basename(source));
+              await runCommand('rsync', [
+                '-aHAX', '--numeric-ids', '--info=progress2',
+                '--exclude=.cache/', '--exclude=.cache/**', '--exclude=cache/', '--exclude=Cache/',
+                '--exclude=' + '*.tmp', '--exclude=' + '*.temp', '--exclude=' + '*.part',
+                '--exclude=lost+found/', '--no-specials', '--no-devices',
+                '-e', sshTransport,
+                `${source}${path.sep}`, `${ssh.username}@${ssh.host}:${target}/`,
+              ], {
+                onStderr(chunk) {
+                  const matches = [...String(chunk).matchAll(/(\d{1,3})%/g)];
+                  if (matches.length) {
+                    const progress = Math.min(100, Number(matches[matches.length - 1][1]));
+                    directCopyStatuses.set(operationId, {
+                      ...directCopyStatuses.get(operationId),
+                      progress,
+                      message: 'Копирование по SSH…',
+                    });
+                  }
+                },
+              });
+            }
+          });
+          directCopyStatuses.set(operationId, {
+            ...directCopyStatuses.get(operationId),
+            status: 'success',
+            progress: 100,
+            message: 'Копирование завершено.',
+          });
+          await addLog('success', `Резервная копия по SSH завершена: ${destinationRoot}`);
+        } catch (error) {
+          directCopyStatuses.set(operationId, {
+            ...directCopyStatuses.get(operationId),
+            status: 'error',
+            message: error.message || 'Ошибка копирования по SSH.',
+          });
+          await addLog('error', `Ошибка резервной копии по SSH: ${error.message}`);
+        }
+      })();
+      return sendJson(response, 202, directCopyStatuses.get(operationId));
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/direct-copy/usb/copy') {
+      const body = await readJson(request);
+      const device = requireUsbDevice(typeof body.device === 'string' ? body.device : '');
+      if (device.readonly) {
+        const error = new Error('USB-накопитель защищён от записи.');
+        error.status = 409;
+        throw error;
+      }
+      const sourceResult = await calculateSourceSize(body.sources);
+      const mountPoint = device.mountPoints[0];
+      const space = await statfs(mountPoint);
+      const freeBytes = Number(space.bfree || 0) * Number(space.bsize || 0);
+      if (freeBytes < sourceResult.bytes) {
+        const error = new Error(`Недостаточно места: нужно ${sourceResult.bytes} Б, свободно ${freeBytes} Б.`);
+        error.status = 409;
+        throw error;
+      }
+      const destinationRoot = path.join(mountPoint, getHostname());
+      await mkdir(destinationRoot, { recursive: true });
+      const operationId = randomUUID();
+      directCopyStatuses.set(operationId, {
+        id: operationId,
+        type: 'usb',
+        status: 'running',
+        progress: 0,
+        message: 'Подготовка копирования на USB…',
+        bytes: sourceResult.bytes,
+      });
+      void (async () => {
+        try {
+          let completedSources = 0;
+          for (const source of sourceResult.directories) {
+            const target = path.join(destinationRoot, path.basename(source));
+            await runCommand('rsync', [
+              '-aHAX', '--numeric-ids', '--info=progress2',
+              '--exclude=.cache/', '--exclude=.cache/**', '--exclude=cache/', '--exclude=Cache/',
+              '--exclude=' + '*.tmp', '--exclude=' + '*.temp', '--exclude=' + '*.part',
+              '--exclude=lost+found/', '--no-specials', '--no-devices',
+              `${source}${path.sep}`, `${target}${path.sep}`,
+            ], {
+              onStderr(chunk) {
+                const matches = [...String(chunk).matchAll(/(\d{1,3})%/g)];
+                if (matches.length) {
+                  const sourceProgress = Math.min(100, Number(matches[matches.length - 1][1]));
+                  const progress = Math.round(((completedSources * 100) + sourceProgress) / sourceResult.directories.length);
+                  directCopyStatuses.set(operationId, {
+                    ...directCopyStatuses.get(operationId),
+                    progress,
+                    message: 'Копирование на USB…',
+                  });
+                }
+              },
+            });
+            completedSources += 1;
+          }
+          directCopyStatuses.set(operationId, {
+            ...directCopyStatuses.get(operationId),
+            status: 'success',
+            progress: 100,
+            message: 'Копирование завершено.',
+          });
+          await addLog('success', `Резервная копия на USB завершена: ${destinationRoot}`);
+        } catch (error) {
+          directCopyStatuses.set(operationId, {
+            ...directCopyStatuses.get(operationId),
+            status: 'error',
+            message: error.message || 'Ошибка копирования на USB.',
+          });
+          await addLog('error', `Ошибка резервной копии на USB: ${error.message}`);
+        }
+      })();
+      return sendJson(response, 202, directCopyStatuses.get(operationId));
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/direct-copy/usb/format') {
+      if (process.getuid?.() !== 0) {
+        const error = new Error('Для форматирования накопителя backend должен работать с правами root.');
+        error.status = 403;
+        throw error;
+      }
+      const body = await readJson(request);
+      const device = listUsbDevices().find(item => item.path === body.device);
+      if (!device) {
+        const error = new Error('Выберите съёмный USB-накопитель.');
+        error.status = 400;
+        throw error;
+      }
+      if (device.readonly) {
+        const error = new Error('USB-накопитель защищён от записи.');
+        error.status = 409;
+        throw error;
+      }
+      if (body.confirmName !== device.name) {
+        const error = new Error('Подтвердите форматирование именем накопителя.');
+        error.status = 400;
+        throw error;
+      }
+      const format = body.format;
+      if (!['ntfs', 'ext4', 'exfat'].includes(format)) {
+        const error = new Error('Выберите NTFS, ext4 или exFAT.');
+        error.status = 400;
+        throw error;
+      }
+      for (const mountPoint of device.mountPoints) await runCommand('umount', ['--', mountPoint]);
+      if (format === 'ntfs') await runCommand('mkfs.ntfs', ['-f', '--', device.path]);
+      if (format === 'ext4') await runCommand('mkfs.ext4', ['-F', device.path]);
+      if (format === 'exfat') await runCommand('mkfs.exfat', [device.path]);
+      await addLog('warning', `USB-накопитель ${device.path} отформатирован в ${format.toUpperCase()}.`);
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/direct-copy/status') {
+      const status = directCopyStatuses.get(url.searchParams.get('id') || '');
+      if (!status) return sendJson(response, 404, { error: 'Операция копирования не найдена.' });
+      return sendJson(response, 200, status);
     }
 
     if (request.method === 'PUT' && url.pathname === '/api/settings') {

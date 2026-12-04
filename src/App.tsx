@@ -10,6 +10,7 @@ import { SettingsPage } from './SettingsPage';
 import { AboutPage } from './AboutPage';
 import { RecoveryPage } from './RecoveryPage';
 import { DiagnosticsPage } from './DiagnosticsPage';
+import { DirectCopyPage } from './DirectCopyPage';
 import { api, AppState, BackupSettings } from './api';
 
 const emptyState: AppState = {
@@ -120,6 +121,8 @@ function App() {
         return <JobsPage jobs={appState.jobs} onToggleJob={handleToggleJob} onRunJob={handleRunJob} onDryRunJob={handleDryRunJob} onStopJob={handleStopJob} onConfirmDeletion={handleConfirmDeletion} onCancelDeletion={handleCancelDeletion} onAddJob={handleAddJob} onUpdateJob={handleUpdateJob} onDeleteJob={handleDeleteJob} canRunBackups={appState.backend.canRunBackups} />;
       case 'recovery':
         return <RecoveryPage />;
+      case 'direct-copy':
+        return <DirectCopyPage />;
       case 'smb':
         return <SMBPage config={appState.smbConfig} onSave={handleSaveSMB} onTest={handleTestSMB} />;
       case 'schedule':

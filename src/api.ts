@@ -87,6 +87,29 @@ export interface RecoveryEntry {
   modifiedAt: string;
 }
 
+export interface UsbDevice {
+  name: string;
+  path: string;
+  model: string;
+  serial: string;
+  sizeBytes: number;
+  freeBytes: number;
+  totalBytes: number;
+  filesystem: string | null;
+  mountPoints: string[];
+  readonly: boolean;
+  removable: boolean;
+}
+
+export interface DirectCopyStatus {
+  id: string;
+  type: 'ssh' | 'usb';
+  status: 'running' | 'success' | 'error';
+  progress: number;
+  message: string;
+  bytes: number;
+}
+
 export interface LocalDirectory {
   name: string;
   path: string;
@@ -136,6 +159,40 @@ export const api = {
     request<{ path: string; directories: LocalDirectory[] }>(
       `/api/directories?path=${encodeURIComponent(directoryPath)}`,
     ),
+  getSourceSize: (sources: string[]) =>
+    request<{ bytes: number; files: number }>('/api/direct-copy/source-size', {
+      method: 'POST',
+      body: JSON.stringify({ sources }),
+    }),
+  getUsbDevices: () =>
+    request<{ devices: UsbDevice[] }>('/api/direct-copy/usb/devices'),
+  testSsh: (host: string, port: number, username: string, password: string) =>
+    request<{ available: boolean }>('/api/direct-copy/ssh/test', {
+      method: 'POST',
+      body: JSON.stringify({ host, port, username, password }),
+    }),
+  checkSshDestination: (host: string, port: number, username: string, password: string, destination: string) =>
+    request<{ available: boolean; destination: string }>('/api/direct-copy/ssh/check-destination', {
+      method: 'POST',
+      body: JSON.stringify({ host, port, username, password, destination }),
+    }),
+  startSshCopy: (sources: string[], host: string, port: number, username: string, password: string, destination: string) =>
+    request<DirectCopyStatus>('/api/direct-copy/ssh', {
+      method: 'POST',
+      body: JSON.stringify({ sources, host, port, username, password, destination }),
+    }),
+  startUsbCopy: (sources: string[], device: string) =>
+    request<DirectCopyStatus>('/api/direct-copy/usb/copy', {
+      method: 'POST',
+      body: JSON.stringify({ sources, device }),
+    }),
+  formatUsbDevice: (device: string, confirmName: string, format: 'ntfs' | 'ext4' | 'exfat') =>
+    request<{ ok: boolean }>('/api/direct-copy/usb/format', {
+      method: 'POST',
+      body: JSON.stringify({ device, confirmName, format }),
+    }),
+  getDirectCopyStatus: (id: string) =>
+    request<DirectCopyStatus>(`/api/direct-copy/status?id=${encodeURIComponent(id)}`),
   addJob: (job: Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>) =>
     request<BackupJob>('/api/jobs', { method: 'POST', body: JSON.stringify(job) }),
   updateJob: (id: string, changes: Partial<Pick<BackupJob, 'enabled' | 'schedule' | 'name' | 'sourcePath' | 'mode' | 'historyRetention' | 'archiveRetention'>>) =>

@@ -56,4 +56,4 @@ export interface LogEntry {
   jobName?: string;
 }
 
-export type Page = 'dashboard' | 'jobs' | 'recovery' | 'smb' | 'schedule' | 'logs' | 'diagnostics' | 'settings' | 'about';
+export type Page = 'dashboard' | 'jobs' | 'recovery' | 'direct-copy' | 'smb' | 'schedule' | 'logs' | 'diagnostics' | 'settings' | 'about';

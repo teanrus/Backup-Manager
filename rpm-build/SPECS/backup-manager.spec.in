@@ -13,6 +13,12 @@ Requires:       nodejs >= 18
 Requires:       rsync
 Requires:       cifs-utils
 Requires:       samba-client
+Requires:       openssh-clients
+Requires:       sshpass
+Requires:       util-linux
+Requires:       ntfs-3g
+Requires:       exfatprogs
+Requires:       e2fsprogs
 Requires:       openssl
 Requires:       systemd
 Requires:       policycoreutils
