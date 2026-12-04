@@ -12,7 +12,7 @@ const menuItems: { page: Page; icon: string; label: string }[] = [
   { page: 'dashboard', icon: 'fa-gauge-high', label: 'Обзор' },
   { page: 'jobs', icon: 'fa-list-check', label: 'Задания' },
   { page: 'recovery', icon: 'fa-box-open', label: 'Восстановление' },
-  { page: 'direct-copy', icon: 'fa-copy', label: 'Резервная копия SSH/USB' },
+  { page: 'direct-copy', icon: 'fa-copy', label: 'SSH/USB' },
   { page: 'schedule', icon: 'fa-clock', label: 'Расписание' },
   { page: 'smb', icon: 'fa-server', label: 'SMB сервер' },
   { page: 'diagnostics', icon: 'fa-stethoscope', label: 'Диагностика' },
