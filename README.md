@@ -6,7 +6,7 @@
 [![Version](https://img.shields.io/badge/version-3.2.4-FF6600?style=for-the-badge)](package.json)
 ![Purpose](https://img.shields.io/badge/Purpose-Backup_Automation-2E8B57?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/Platform-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)
-[![Documentation](https://img.shields.io/badge/Documentation-MANUAL.md-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](MANUAL.md)
+[![Documentation](https://img.shields.io/badge/Documentation-MANUAL-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](MANUAL.md)
 
 ![banner](assets/backup-manager-banner.jpg)
 
