@@ -288,7 +288,7 @@ sudo /usr/share/backup-manager/scripts/setup.sh
 
 ### Первый вход в приложение
 
-После завершения настройки запустите Backup Manager из меню приложений или откройте браузер на компьютере, на котором установлена программа.
+После завершения настройки запустите Backup Manager из меню приложений.
 
 ![меню с ярлыком Backup Manager](assets/screenshots/screenshot-7.png)
 
@@ -297,6 +297,8 @@ sudo /usr/share/backup-manager/scripts/setup.sh
 ![меню с ярлыком Backup Manager](assets/screenshots/desktop-app-menu.png)
 
 *меню с ярлыком Backup Manager в РЕД ОС*
+
+Или откройте браузер на компьютере, на котором установлена программа.
 
 Введите адрес:
 
