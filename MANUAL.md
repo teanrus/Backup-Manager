@@ -292,7 +292,11 @@ sudo /usr/share/backup-manager/scripts/setup.sh
 
 ![меню с ярлыком Backup Manager](assets/screenshots/screenshot-7.png)
 
-*меню с ярлыком Backup Manager*
+*меню с ярлыком Backup Manager в Astra Linux SE*
+
+![меню с ярлыком Backup Manager](assets/screenshots/desktop-app-menu.png)
+
+*меню с ярлыком Backup Manager в РЕД ОС*
 
 Введите адрес:
 
