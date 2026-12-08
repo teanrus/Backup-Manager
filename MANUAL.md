@@ -561,13 +561,13 @@ SMB/CIFS — протокол доступа к общим папкам в ло�
 
 Каталог назначения имеет структуру:
 
-```text
-/mnt/backup/
-└── ИМЯ-КОМПЬЮТЕРА/
-    └── ИМЯ-ЗАДАНИЯ/
-        ├── file1.txt
-        ├── file2.pdf
-        └── Documents/
+```mermaid
+graph TD
+    A["/mnt/backup/"] --> B["ИМЯ-КОМПЬЮТЕРА/"]
+    B --> C["ИМЯ-ЗАДАНИЯ/"]
+    C --> D["file1.txt"]
+    C --> E["file2.pdf"]
+    C --> F["Documents/"]
 ```
 
 Этот режим подходит для регулярного обновления копии данных.
@@ -587,17 +587,16 @@ SMB/CIFS — протокол доступа к общим папкам в ло�
 
 Например:
 
-```text
-/mnt/backup/
-└── ИМЯ-КОМПЬЮТЕРА/
-    ├── Документы/
-    │   ├── report.docx
-    │   └── table.xlsx
-    │
-    └── history/
-        ├── snapshot-2026-12-01.tar.gz
-        ├── snapshot-2026-12-02.tar.gz
-        └── snapshot-2026-12-03.tar.gz
+```mermaid
+graph TD
+    A["/mnt/backup/"] --> B["ИМЯ-КОМПЬЮТЕРА/"]
+    B --> C["Документы/"]
+    B --> D["history/"]
+    C --> E["report.docx"]
+    C --> F["table.xlsx"]
+    D --> G["snapshot-2026-12-01.tar.gz"]
+    D --> H["snapshot-2026-12-02.tar.gz"]
+    D --> I["snapshot-2026-12-03.tar.gz"]
 ```
 
 При создании задания можно указать количество сохраняемых снимков истории.
@@ -628,13 +627,13 @@ SMB/CIFS — протокол доступа к общим папкам в ло�
 
 Пример структуры:
 
-```text
-/mnt/backup/
-└── ИМЯ-КОМПЬЮТЕРА/
-    └── archives/
-        ├── backup-2026-12-01.tar.gz
-        ├── backup-2026-12-02.tar.gz
-        └── backup-2026-12-03.tar.gz
+```mermaid
+graph TD
+    A["/mnt/backup/"] --> B["ИМЯ-КОМПЬЮТЕРА/"]
+    B --> C["archives/"]
+    C --> D["backup-2026-12-01.tar.gz"]
+    C --> E["backup-2026-12-02.tar.gz"]
+    C --> F["backup-2026-12-03.tar.gz"]
 ```
 
 При создании задания указывается количество хранимых архивов.
