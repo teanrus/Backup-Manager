@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { chmod, chown, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, chown, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -45,6 +45,48 @@ function apiRequest(url, options = {}) {
       Authorization: `Basic ${Buffer.from(`backup:${testToken}`).toString('base64')}`,
     },
   });
+}
+
+function startMockSmtp() {
+  let messageCount = 0;
+  const server = createServer(socket => {
+    socket.setEncoding('utf8');
+    socket.write('220 mock SMTP ready\r\n');
+    let buffered = '';
+    let receivingMessage = false;
+    socket.on('data', chunk => {
+      buffered += chunk;
+      let newline;
+      while ((newline = buffered.indexOf('\n')) !== -1) {
+        const line = buffered.slice(0, newline).replace(/\r$/, '');
+        buffered = buffered.slice(newline + 1);
+        if (receivingMessage) {
+          if (line === '.') {
+            receivingMessage = false;
+            messageCount += 1;
+            socket.write('250 message accepted\r\n');
+          }
+          continue;
+        }
+        if (line.startsWith('EHLO') || line.startsWith('HELO')) {
+          socket.write('250-mock SMTP\r\n250-AUTH PLAIN\r\n250 PIPELINING\r\n');
+        } else if (line.startsWith('AUTH PLAIN')) {
+          socket.write('235 authenticated\r\n');
+        } else if (line.startsWith('MAIL FROM') || line.startsWith('RCPT TO')) {
+          socket.write('250 accepted\r\n');
+        } else if (line === 'DATA') {
+          receivingMessage = true;
+          socket.write('354 send message\r\n');
+        } else if (line === 'QUIT') {
+          socket.write('221 closing\r\n');
+        }
+      }
+    });
+  });
+  return {
+    server,
+    get messageCount() { return messageCount; },
+  };
 }
 
 before(async () => {
@@ -152,13 +194,13 @@ if [ -f "$RSYNC_PROGRESS_FLAG" ]; then
 else
   printf " 50%%\\r" >&2
 fi
-printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
+printf "Number of files: 1\\nTotal file size: 0 bytes\\nTotal transferred file size: 123 bytes\\n"
 `,
     { mode: 0o755 },
   );
   await writeFile(
     path.join(mockBinDir, 'tar'),
-    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TAR_ARGS_LOG"\nif [ "$1" = "-tzf" ]; then\n  if [ -f "$TAR_VERIFY_ERROR_FLAG" ]; then printf \'tar: This does not look like a tar archive\\n\' >&2; exit 2; fi\n  exit 0\nfi\nif [ "$1" = "--compare" ]; then\n  if [ -f "$TAR_COMPARE_ERROR_FLAG" ]; then printf \'tar: ./payload.txt: Contents differ\\n\' >&2; exit 1; fi\n  exit 0\nfi\nif [ "$1" = "--no-same-owner" ]; then\n  if [ -f "$TAR_RESTORE_ERROR_FLAG" ]; then printf \'tar: test extraction failed\\n\' >&2; exit 2; fi\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "-C" ]; then shift; printf \'restored from archive\\n\' > "$1/restored-from-archive.txt"; exit 0; fi\n    shift\n  done\n  exit 2\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-czf" ]; then\n    shift\n    : > "$1"\n    if [ -f "$TAR_CHANGED_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./removed.txt: file removed before we read it\\ntar: Exiting with failure status due to previous errors\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_OTHER_ERROR_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./missing.txt: No such file or directory\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_DISK_FULL_FLAG" ]; then printf \'tar: .: Cannot write: No space left on device\\n\' >&2; exit 2; fi\n    exit 0\n  fi\n  shift\ndone\nexit 0\n',
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TAR_ARGS_LOG"\nif [ "$1" = "-tzf" ]; then\n  if [ -f "$TAR_VERIFY_ERROR_FLAG" ]; then printf \'tar: This does not look like a tar archive\\n\' >&2; exit 2; fi\n  exit 0\nfi\nif [ "$1" = "--compare" ]; then\n  if [ -f "$TAR_COMPARE_ERROR_FLAG" ]; then printf \'tar: ./payload.txt: Contents differ\\n\' >&2; exit 1; fi\n  exit 0\nfi\nif [ "$1" = "--no-same-owner" ]; then\n  if [ -f "$TAR_RESTORE_ERROR_FLAG" ]; then printf \'tar: test extraction failed\\n\' >&2; exit 2; fi\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "-C" ]; then shift; printf \'restored from archive\\n\' > "$1/restored-from-archive.txt"; exit 0; fi\n    shift\n  done\n  exit 2\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-czf" ]; then\n    shift\n    if [ "$1" = "-" ]; then printf \'mock compressed archive\'; exit 0; fi\n    : > "$1"\n    if [ -f "$TAR_CHANGED_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./removed.txt: file removed before we read it\\ntar: Exiting with failure status due to previous errors\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_OTHER_ERROR_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./missing.txt: No such file or directory\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_DISK_FULL_FLAG" ]; then printf \'tar: .: Cannot write: No space left on device\\n\' >&2; exit 2; fi\n    exit 0\n  fi\n  shift\ndone\nexit 0\n',
     { mode: 0o755 },
   );
   await chmod(mockBinDir, 0o755);
@@ -316,7 +358,7 @@ test('API persists application data and protects SMB credentials', async () => {
   const persisted = await readFile(path.join(dataDir, 'state.json'), 'utf8');
   const persistedState = JSON.parse(persisted);
   assert.equal(persistedState.smbConfig.password, 'test-secret');
-  assert.equal(persistedState.schemaVersion, 2);
+  assert.equal(persistedState.schemaVersion, 3);
   assert.equal('createArchive' in persistedState.settings, false);
   assert.ok(persistedState.settings.excludePatterns.includes('*.desktop'));
 
@@ -370,7 +412,7 @@ test('state save queue continues after a failed write and reports the failure', 
   assert.equal(recoveredResponse.status, 200);
   const persistedState = JSON.parse(await readFile(statePath, 'utf8'));
   assert.equal(persistedState.settings.deleteExtra, false);
-  assert.equal(persistedState.settings.notifyOnSuccess, true);
+  assert.equal(persistedState.settings.notifyLevel, 'all');
   assert.equal((await readdir(dataDir)).some(name => name.startsWith('state.json.') && name.endsWith('.tmp')), false);
 });
 
@@ -394,6 +436,16 @@ test('job modes and retention limits are validated by the API', async () => {
     }),
   });
   assert.equal(invalidRetention.status, 400);
+
+  const invalidRetentionDays = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Invalid retention days', sourcePath: path.join(dataDir, 'invalid-retention-days'),
+      enabled: false, schedule: { type: 'manual' }, mode: 'archive', archiveRetentionDays: 3651,
+    }),
+  });
+  assert.equal(invalidRetentionDays.status, 400);
 });
 
 test('API requires authentication when a token file is configured', async () => {
@@ -976,6 +1028,11 @@ test('dry-run reports deletions and passes delete-delay to rsync', async () => {
   }
   assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'never');
   assert.match(state.logs.find(log => log.jobName === job.name && log.message.includes('Будут удалены')).message, /old-file\.txt/);
+  const estimate = state.jobs.find(item => item.id === job.id)?.storageEstimate;
+  assert.equal(estimate.transferredBytes, 123);
+  assert.equal(estimate.versionBytes, 0);
+  assert.equal(estimate.additionalBytes, 123);
+  assert.match(state.logs.find(log => log.jobName === job.name && log.message.includes('Оценка места')).message, /передача около 123 Б/);
   const args = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
   assert.ok(args.includes('--dry-run'));
   assert.ok(args.includes('--itemize-changes'));
@@ -992,6 +1049,44 @@ test('dry-run reports deletions and passes delete-delay to rsync', async () => {
       notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
     }),
   });
+});
+
+test('archive dry-run measures compressed output without creating a remote archive', async () => {
+  const sourcePath = path.join(dataDir, 'archive-estimate-source');
+  const mountPoint = path.join(dataDir, 'archive-estimate-mount');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'payload.txt'), 'archive estimate');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint,
+    }),
+  });
+  const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Archive estimate', sourcePath, enabled: false, schedule: { type: 'manual' },
+      mode: 'archive', archiveRetention: 1,
+    }),
+  });
+  const job = await jobResponse.json();
+  assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/dry-run`, { method: 'POST' })).status, 202);
+
+  let state;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    if (state.jobs.find(item => item.id === job.id)?.storageEstimate) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const estimate = state.jobs.find(item => item.id === job.id)?.storageEstimate;
+  assert.equal(estimate.versionBytes, Buffer.byteLength('mock compressed archive'));
+  assert.equal(estimate.additionalBytes, estimate.versionBytes);
+  assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'never');
+  const archiveDirectory = path.join(mountPoint, os.hostname(), 'archives', `${job.name}-${job.id.slice(0, 8)}`);
+  await assert.rejects(readdir(archiveDirectory), { code: 'ENOENT' });
 });
 
 test('mass deletions require manual confirmation and are rechecked before continuing', async () => {
@@ -1396,6 +1491,48 @@ test('archive jobs create archives independently and keep the configured newest 
   }
 });
 
+test('archive retention removes expired versions after a verified new archive', async () => {
+  const sourcePath = path.join(dataDir, 'archive-age-source');
+  const mountPoint = path.join(dataDir, 'archive-age-mount');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'payload.txt'), 'new archive payload');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint,
+    }),
+  });
+  const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Age retention', sourcePath, enabled: false, schedule: { type: 'manual' },
+      mode: 'archive', archiveRetention: 10, archiveRetentionDays: 1,
+    }),
+  });
+  const job = await jobResponse.json();
+  assert.equal(job.archiveRetentionDays, 1);
+  const archiveDirectory = path.join(mountPoint, os.hostname(), 'archives', `${job.name}-${job.id.slice(0, 8)}`);
+  await mkdir(archiveDirectory, { recursive: true });
+  const expiredArchive = path.join(archiveDirectory, 'backup-2000-01-01.tar.gz');
+  await writeFile(expiredArchive, 'expired');
+  const oldDate = new Date('2000-01-01T00:00:00.000Z');
+  await utimes(expiredArchive, oldDate, oldDate);
+
+  assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+  let state;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    if (state.jobs.find(item => item.id === job.id)?.lastStatus === 'success') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'success');
+  await assert.rejects(readFile(expiredArchive), { code: 'ENOENT' });
+  assert.equal((await readdir(archiveDirectory)).filter(name => name.endsWith('.tar.gz')).length, 1);
+});
+
 test('archive verification failure preserves prior archives and removes only its temporary file', async () => {
   const sourcePath = path.join(dataDir, 'archive-verify-source');
   const mountPoint = path.join(dataDir, 'archive-verify-mount');
@@ -1704,4 +1841,200 @@ test('backup preserves rsync stderr diagnostics when verbose stdout is large', a
   const commandArgs = JSON.parse(errorLog.message.match(/Команда: rsync (\[[^\n]+\])/)[1]);
   assert.ok(commandArgs.includes(`${sourcePath}${path.sep}`));
   assert.ok(commandArgs.includes(`${path.join(mountPoint, os.hostname(), job.name)}${path.sep}`));
+});
+
+test('SMTP test and backup errors send email without exposing the SMTP password', async () => {
+  const smtp = startMockSmtp();
+  await new Promise(resolve => smtp.server.listen(0, '127.0.0.1', resolve));
+  const address = smtp.server.address();
+  if (!address || typeof address === 'string') throw new Error('Could not allocate a mock SMTP port.');
+  const settings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+  const updateSettings = {
+    ...settings,
+    notifyEmail: 'admin@example.org',
+    notifyLevel: 'all',
+    smtpHost: '127.0.0.1',
+    smtpPort: address.port,
+    smtpSecure: false,
+    smtpUsername: 'admin@example.org',
+    smtpPassword: 'smtp-test-secret',
+  };
+  await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updateSettings),
+  });
+  assert.equal(smtp.messageCount, 0, 'Informational settings logs must not trigger event notifications.');
+  await writeFile(path.join(dataDir, 'rsync-error'), '');
+  const sourcePath = path.join(dataDir, 'smtp-notification-source');
+  const mountPoint = path.join(dataDir, 'smtp-notification-mount');
+  await mkdir(sourcePath);
+  try {
+    const publicSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+    assert.equal(publicSettings.smtpPassword, '');
+    assert.equal(publicSettings.smtpPasswordConfigured, true);
+    assert.equal((await apiRequest(`${baseUrl}/api/settings/test-email`, { method: 'POST' })).status, 200);
+
+    await apiRequest(`${baseUrl}/api/smb`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        server: 'files.example.local', share: 'backups', username: 'backup-user',
+        password: '', domain: 'WORKGROUP', mountPoint,
+      }),
+    });
+    const configuredSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+    await apiRequest(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...configuredSettings, notifyLevel: 'warnings_errors' }),
+    });
+    assert.equal(smtp.messageCount, 1, 'Settings updates must not trigger notifications at any level.');
+    const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'SMTP error notice', sourcePath, enabled: false, schedule: { type: 'manual' },
+      }),
+    });
+    const job = await jobResponse.json();
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+
+    let state;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      if (state.jobs.find(item => item.id === job.id)?.lastStatus === 'error' && smtp.messageCount >= 2) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'error');
+    assert.ok(smtp.messageCount >= 2, 'The failed backup should trigger an email notification.');
+
+    await rm(path.join(dataDir, 'rsync-error'), { force: true });
+    const savedSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+    await apiRequest(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...savedSettings, notifyLevel: 'all' }),
+    });
+    const successJobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'SMTP success notice', sourcePath, enabled: false, schedule: { type: 'manual' },
+      }),
+    });
+    const successJob = await successJobResponse.json();
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${successJob.id}/run`, { method: 'POST' })).status, 202);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      if (state.jobs.find(item => item.id === successJob.id)?.lastStatus === 'success' && smtp.messageCount >= 3) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(state.jobs.find(item => item.id === successJob.id)?.lastStatus, 'success');
+    assert.ok(smtp.messageCount >= 3, 'The all-results policy should notify on successful backups.');
+
+    const recoveryDirectory = path.join(mountPoint, os.hostname(), 'SMTP-recovery');
+    await mkdir(recoveryDirectory, { recursive: true });
+    await writeFile(path.join(recoveryDirectory, 'backup.tar.gz'), 'invalid test archive');
+    await writeFile(path.join(dataDir, 'tar-restore-error'), '');
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    const restoreErrorsBefore = state.logs.filter(log => log.message.startsWith('Ошибка тестового восстановления:')).length;
+    const failedRestoreResponse = await apiRequest(`${baseUrl}/api/recovery/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'SMTP-recovery/backup.tar.gz' }),
+    });
+    assert.equal(failedRestoreResponse.status, 500);
+    for (let attempt = 0; attempt < 50 && smtp.messageCount < 4; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(smtp.messageCount >= 4, 'A failed test restore should trigger an email notification.');
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    assert.equal(
+      state.logs.filter(log => log.message.startsWith('Ошибка тестового восстановления:')).length,
+      restoreErrorsBefore + 1,
+      'A failed test restore should be logged once.',
+    );
+  } finally {
+    await rm(path.join(dataDir, 'rsync-error'), { force: true });
+    await rm(path.join(dataDir, 'tar-restore-error'), { force: true });
+    await new Promise(resolve => smtp.server.close(resolve));
+    const currentSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+    await apiRequest(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...currentSettings,
+        notifyEmail: '',
+        smtpHost: '',
+        smtpUsername: '',
+        smtpPassword: '',
+      }),
+    });
+  }
+});
+
+test('settings export excludes passwords and import replaces configuration safely', async () => {
+  const state = (await (await apiRequest(`${baseUrl}/api/state`)).json());
+  const smbResponse = await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: 'smb-export-secret', domain: 'WORKGROUP', mountPoint: '/mnt/backup-import',
+    }),
+  });
+  assert.equal(smbResponse.status, 200);
+  await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...state.settings,
+      notifyEmail: 'admin@example.org',
+      smtpHost: 'smtp.example.org',
+      smtpUsername: 'admin@example.org',
+      smtpPassword: 'smtp-export-secret',
+    }),
+  });
+  const exportResponse = await apiRequest(`${baseUrl}/api/settings/export`);
+  assert.equal(exportResponse.status, 200);
+  const exported = await exportResponse.json();
+  const exportText = JSON.stringify(exported);
+  assert.equal(exported.format, 'backup-manager-settings');
+  assert.ok(!exportText.includes('smb-export-secret'));
+  assert.ok(!exportText.includes('smtp-export-secret'));
+  assert.ok(!('lastStatus' in (exported.jobs[0] || {})));
+  exported.jobs = [{
+    name: 'Imported history',
+    sourcePath: '/home/imported-data',
+    enabled: false,
+    schedule: { type: 'manual' },
+    mode: 'history',
+    historyRetention: 4,
+    historyRetentionDays: 90,
+  }];
+  const invalidImport = await apiRequest(`${baseUrl}/api/settings/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...exported, version: 99 }),
+  });
+  assert.equal(invalidImport.status, 400);
+
+  const importResponse = await apiRequest(`${baseUrl}/api/settings/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(exported),
+  });
+  assert.equal(importResponse.status, 200);
+  assert.equal((await importResponse.json()).jobsImported, 1);
+  const importedState = await (await apiRequest(`${baseUrl}/api/state`)).json();
+  assert.equal(importedState.jobs.length, 1);
+  assert.equal(importedState.jobs[0].name, 'Imported history');
+  assert.equal(importedState.jobs[0].lastStatus, 'never');
+  assert.equal(importedState.jobs[0].historyRetentionDays, 90);
+  assert.equal(importedState.smbConfig.passwordConfigured, false);
+  assert.equal(importedState.settings.smtpPasswordConfigured, false);
+  const persisted = JSON.parse(await readFile(path.join(dataDir, 'state.json'), 'utf8'));
+  assert.equal(persisted.smbConfig.password, '');
+  assert.equal(persisted.settings.smtpPassword, '');
 });

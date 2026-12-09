@@ -1,19 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BackupJob, LogEntry, SMBConfig } from './types';
-import { api, formatTimestamp, SmbSpace } from './api';
+import { api, formatBytes, formatTimestamp, SmbSpace } from './api';
 import { DeletionApprovalPanel } from './DeletionApprovalPanel';
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Б`;
-  const units = ['КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ'];
-  let value = bytes;
-  let unitIndex = -1;
-  do {
-    value /= 1024;
-    unitIndex += 1;
-  } while (value >= 1024 && unitIndex < units.length - 1);
-  return `${value.toFixed(1)} ${units[unitIndex]}`;
-}
 
 interface CapacityDonutProps {
   title: string;

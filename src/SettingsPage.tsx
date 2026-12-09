@@ -1,17 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { BackupSettings } from './api';
+import { api, BackupSettings } from './api';
 
 interface SettingsPageProps {
   settings: BackupSettings;
   backupMountPoint: string;
   onSave: (settings: BackupSettings) => Promise<boolean>;
+  onImport: (settings: unknown) => Promise<boolean>;
 }
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSettings, backupMountPoint, onSave }) => {
+export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSettings, backupMountPoint, onSave, onImport }) => {
   const [settings, setSettings] = useState(savedSettings);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [emailMessage, setEmailMessage] = useState('');
+  const [transferError, setTransferError] = useState('');
 
   useEffect(() => {
     if (!dirty) setSettings(savedSettings);
@@ -30,6 +34,57 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
     if (success) {
       setDirty(false);
       setSaved(true);
+    }
+  };
+
+  const handleTestEmail = async () => {
+    setTestingEmail(true);
+    setEmailMessage('');
+    setTransferError('');
+    try {
+      if (!await onSave(settings)) return;
+      setDirty(false);
+      setSaved(true);
+      await api.testEmail();
+      setEmailMessage('Тестовое письмо отправлено.');
+    } catch (error) {
+      setTransferError(error instanceof Error ? error.message : 'Не удалось отправить тестовое письмо.');
+    } finally {
+      setTestingEmail(false);
+    }
+  };
+
+  const handleExport = async () => {
+    setTransferError('');
+    try {
+      const exported = await api.exportSettings();
+      const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `backup-manager-settings-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setTransferError(error instanceof Error ? error.message : 'Не удалось экспортировать настройки.');
+    }
+  };
+
+  const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setTransferError('');
+    try {
+      const imported = JSON.parse(await file.text());
+      if (!window.confirm(
+        'Импорт заменит общие настройки, конфигурацию SMB и список заданий. Пароли SMB и SMTP не включены в файл — их потребуется ввести повторно. Продолжить?',
+      )) return;
+      if (await onImport(imported)) setEmailMessage('Настройки и задания импортированы.');
+    } catch (error) {
+      setTransferError(error instanceof Error ? error.message : 'Не удалось импортировать настройки.');
+    } finally {
+      event.target.value = '';
     }
   };
 
@@ -194,10 +249,131 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
         />
       </div>
 
+      <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <h3 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
+          <i className="fa-solid fa-envelope text-blue-600"></i>
+          Email-уведомления
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="notification-level" className="block text-sm font-medium text-slate-700 mb-1.5">Отправлять</label>
+            <select
+              id="notification-level"
+              value={settings.notifyLevel}
+              onChange={event => update({ notifyLevel: event.target.value as BackupSettings['notifyLevel'] })}
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            >
+              <option value="all">Все результаты</option>
+              <option value="warnings_errors">Предупреждения и ошибки</option>
+              <option value="errors_only">Только ошибки</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="notify-email" className="block text-sm font-medium text-slate-700 mb-1.5">Email администратора</label>
+            <input
+              id="notify-email"
+              type="email"
+              value={settings.notifyEmail}
+              onChange={event => update({ notifyEmail: event.target.value })}
+              placeholder="admin@example.org"
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="smtp-host" className="block text-sm font-medium text-slate-700 mb-1.5">SMTP-сервер</label>
+            <input
+              id="smtp-host"
+              type="text"
+              value={settings.smtpHost}
+              onChange={event => update({ smtpHost: event.target.value })}
+              placeholder="smtp.example.org"
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="smtp-port" className="block text-sm font-medium text-slate-700 mb-1.5">Порт SMTP</label>
+            <input
+              id="smtp-port"
+              type="number"
+              min={1}
+              max={65535}
+              value={settings.smtpPort}
+              onChange={event => update({ smtpPort: Number(event.target.value) })}
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="smtp-username" className="block text-sm font-medium text-slate-700 mb-1.5">Пользователь SMTP (необязательно)</label>
+            <input
+              id="smtp-username"
+              type="text"
+              value={settings.smtpUsername}
+              onChange={event => update({ smtpUsername: event.target.value })}
+              autoComplete="username"
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="smtp-password" className="block text-sm font-medium text-slate-700 mb-1.5">Пароль SMTP</label>
+            <input
+              id="smtp-password"
+              type="password"
+              value={settings.smtpPassword}
+              onChange={event => update({ smtpPassword: event.target.value })}
+              placeholder={settings.smtpPasswordConfigured ? 'Оставьте пустым, чтобы сохранить текущий' : 'Пароль SMTP'}
+              autoComplete="new-password"
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+        </div>
+        <label className="flex items-center gap-2 mt-4 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            checked={settings.smtpSecure}
+            onChange={event => update({ smtpSecure: event.target.checked })}
+          />
+          TLS при подключении (обычно порт 465; для 587 выключено)
+        </label>
+        <p className="text-xs text-slate-500 mt-3">
+          Уведомления относятся к результатам резервных копий, проверок и восстановления. Для доставки нужны адрес получателя и SMTP-сервер. Пароль SMTP хранится только на сервере приложения и не возвращается интерфейсу или в экспортный файл.
+        </p>
+        <div className="flex flex-wrap items-center gap-3 mt-4">
+          <button
+            type="button"
+            onClick={() => void handleTestEmail()}
+            disabled={testingEmail || saving}
+            className="px-4 py-2 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 disabled:opacity-50"
+          >
+            {testingEmail ? 'Отправка…' : 'Сохранить и отправить тест'}
+          </button>
+          {emailMessage && <span role="status" className="text-sm text-green-700">{emailMessage}</span>}
+        </div>
+      </section>
+
+      <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <h3 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
+          <i className="fa-solid fa-right-left text-blue-600"></i>
+          Перенос конфигурации
+        </h3>
+        <p className="text-sm text-slate-500 mb-4">
+          Файл содержит общие настройки, задания и параметры SMB, но не пароли. Импорт заменяет список заданий и параметры SMB; источники должны существовать на этом компьютере.
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={() => void handleExport()} className="px-4 py-2 bg-blue-50 text-blue-700 text-sm rounded-lg hover:bg-blue-100">
+            Экспортировать
+          </button>
+          <label className="px-4 py-2 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 cursor-pointer">
+            Импортировать
+            <input type="file" accept="application/json,.json" onChange={event => void handleImport(event)} className="sr-only" />
+          </label>
+          {transferError && <span role="alert" className="text-sm text-red-700">{transferError}</span>}
+        </div>
+      </section>
+
       <div className="flex items-center gap-3">
         <button
           onClick={() => void handleSave()}
-          disabled={saving || !dirty}
+          disabled={saving || testingEmail || !dirty}
           className="px-5 py-2.5 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <i className="fa-solid fa-floppy-disk"></i>

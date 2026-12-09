@@ -15,7 +15,10 @@ export interface BackupJob {
   sourcePath: string;
   mode: BackupMode;
   historyRetention?: number;
+  historyRetentionDays?: number;
   archiveRetention?: number;
+  archiveRetentionDays?: number;
+  storageEstimate?: StorageEstimate;
   enabled: boolean;
   lastRun: string | null;
   lastStatus: 'success' | 'partial' | 'error' | 'running' | 'awaitingConfirmation' | 'cancelled' | 'never';
@@ -60,6 +63,16 @@ export interface LogEntry {
   level: 'info' | 'warning' | 'error' | 'success';
   message: string;
   jobName?: string;
+}
+
+export interface StorageEstimate {
+  transferredBytes: number | null;
+  versionBytes: number | null;
+  additionalBytes: number | null;
+  freeBytes: number | null;
+  remainingBytes: number | null;
+  capacityError?: string;
+  calculatedAt: string;
 }
 
 export type Page = 'dashboard' | 'jobs' | 'recovery' | 'direct-copy' | 'smb' | 'schedule' | 'logs' | 'diagnostics' | 'settings' | 'about';

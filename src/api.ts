@@ -12,8 +12,13 @@ export interface BackupSettings {
   bandwidthLimit: number;
   retries: number;
   notifyEmail: string;
-  notifyOnError: boolean;
-  notifyOnSuccess: boolean;
+  notifyLevel: 'all' | 'warnings_errors' | 'errors_only';
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUsername: string;
+  smtpPassword: string;
+  smtpPasswordConfigured?: boolean;
   logRetention: number;
   parallelJobs: number;
 }
@@ -27,6 +32,19 @@ export interface AppState {
     platform: string;
     canRunBackups: boolean;
   };
+}
+
+export interface SettingsExport {
+  format: 'backup-manager-settings';
+  version: 1;
+  exportedAt: string;
+  settings: Omit<BackupSettings, 'smtpPassword'>;
+  smbConfig: Omit<SMBConfig, 'password'> & { password: '' };
+  jobs: Array<Pick<
+    BackupJob,
+    'name' | 'sourcePath' | 'enabled' | 'schedule' | 'mode' |
+    'historyRetention' | 'historyRetentionDays' | 'archiveRetention' | 'archiveRetentionDays'
+  >>;
 }
 
 export interface DiagnosticCheck {
@@ -120,6 +138,18 @@ export function formatTimestamp(timestamp: string): string {
   return Number.isNaN(date.getTime()) ? timestamp : date.toLocaleString('ru-RU');
 }
 
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`;
+  const units = ['КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ'];
+  let value = bytes;
+  let unitIndex = -1;
+  do {
+    value /= 1024;
+    unitIndex += 1;
+  } while (value >= 1024 && unitIndex < units.length - 1);
+  return `${value.toFixed(1)} ${units[unitIndex]}`;
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...options,
@@ -150,6 +180,13 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   getState: () => request<AppState>('/api/state'),
+  exportSettings: () => request<SettingsExport>('/api/settings/export'),
+  importSettings: (settings: unknown) =>
+    request<{ ok: boolean; jobsImported: number }>('/api/settings/import', {
+      method: 'POST',
+      body: JSON.stringify(settings),
+    }),
+  testEmail: () => request<{ ok: boolean }>('/api/settings/test-email', { method: 'POST' }),
   checkForUpdate: () => request<UpdateInfo>('/api/updates'),
   installUpdate: () => request<UpdateInstallStatus>('/api/updates/install', { method: 'POST' }),
   getUpdateStatus: () => request<UpdateInstallStatus>('/api/updates/status'),
@@ -195,7 +232,7 @@ export const api = {
     request<DirectCopyStatus>(`/api/direct-copy/status?id=${encodeURIComponent(id)}`),
   addJob: (job: NewBackupJob) =>
     request<BackupJob>('/api/jobs', { method: 'POST', body: JSON.stringify(job) }),
-  updateJob: (id: string, changes: Partial<Pick<BackupJob, 'enabled' | 'schedule' | 'name' | 'sourcePath' | 'mode' | 'historyRetention' | 'archiveRetention'>>) =>
+  updateJob: (id: string, changes: Partial<Pick<BackupJob, 'enabled' | 'schedule' | 'name' | 'sourcePath' | 'mode' | 'historyRetention' | 'historyRetentionDays' | 'archiveRetention' | 'archiveRetentionDays'>>) =>
     request<BackupJob>(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   deleteJob: (id: string) =>
     request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),

@@ -88,7 +88,7 @@ install -m 644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 # ==========================================
 # Установка иконки и desktop файла
 # ==========================================
-install -m 644 %{_sourcedir}/backup-manager.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/backup-manager.svg
+install -m 644 %{_sourcedir}/teanrus-backup-manager.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg
 install -m 644 %{_sourcedir}/backup-manager.desktop %{buildroot}/usr/share/applications/backup-manager.desktop
 
 # ==========================================
@@ -221,7 +221,7 @@ fi
 /usr/share/backup-manager/scripts/uninstall.sh
 
 # Иконка приложения
-/usr/share/icons/hicolor/scalable/apps/backup-manager.svg
+/usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg
 
 # Конфигурация
 %config(noreplace) /etc/backup-manager/backup.conf

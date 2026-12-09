@@ -7,6 +7,7 @@ import { access, chmod, lchown, lstat, mkdir, mkdtemp, readFile, readdir, realpa
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import nodemailer from 'nodemailer';
 import { checkForUpdate, readUpdateStatus, startPackageUpdate } from './updater.js';
 
 const dataDir = path.resolve(process.env.BACKUP_MANAGER_DATA_DIR || path.join(os.homedir(), '.backup-manager'));
@@ -17,7 +18,7 @@ const maxRequestBytes = 1024 * 1024;
 const massDeletionThresholdPercent = 20;
 const maxDeletionPreviewItems = 1000;
 const machineUsageCacheTtlMs = 30_000;
-const stateSchemaVersion = 2;
+const stateSchemaVersion = 3;
 const requiredCifsOptions = ['iocharset=utf8', 'file_mode=0700', 'dir_mode=0700'];
 const directCopyExcludedDirectories = new Set(['.cache', 'cache', 'Cache', 'lost+found']);
 const directCopyExcludedSuffixes = ['.tmp', '.temp', '.part'];
@@ -85,8 +86,12 @@ const defaultState = () => ({
     bandwidthLimit: 0,
     retries: 3,
     notifyEmail: '',
-    notifyOnError: true,
-    notifyOnSuccess: false,
+    notifyLevel: 'warnings_errors',
+    smtpHost: '',
+    smtpPort: 587,
+    smtpSecure: false,
+    smtpUsername: '',
+    smtpPassword: '',
     logRetention: 30,
     parallelJobs: 1,
   },
@@ -110,6 +115,16 @@ async function loadState() {
       smbConfig: { ...defaults.smbConfig, ...saved.smbConfig },
       settings: { ...defaults.settings, ...saved.settings },
     };
+    if (!['all', 'warnings_errors', 'errors_only'].includes(saved.settings?.notifyLevel)) {
+      loadedState.settings.notifyLevel = saved.settings?.notifyOnSuccess
+        ? 'all'
+        : saved.settings?.notifyOnError === false
+          ? 'errors_only'
+          : 'warnings_errors';
+      stateNeedsMigration = true;
+    }
+    delete loadedState.settings.notifyOnError;
+    delete loadedState.settings.notifyOnSuccess;
     const verificationStatuses = ['not-run', 'running', 'success', 'error'];
     for (const job of loadedState.jobs) {
       if (!verificationStatuses.includes(job.verificationStatus)) {
@@ -230,6 +245,11 @@ function publicState() {
       password: '',
       passwordConfigured: Boolean(state.smbConfig.password),
     },
+    settings: {
+      ...state.settings,
+      smtpPassword: '',
+      smtpPasswordConfigured: Boolean(state.settings.smtpPassword),
+    },
     backend: {
       platform: process.platform,
       canRunBackups: process.platform === 'linux',
@@ -237,20 +257,73 @@ function publicState() {
   };
 }
 
-async function addLog(level, message, jobName) {
-  state.logs.unshift({
+async function persistLog(level, message, jobName) {
+  const entry = {
     id: randomUUID(),
     timestamp: new Date().toISOString(),
     level,
     message,
     jobName,
-  });
+  };
+  state.logs.unshift(entry);
   const retentionStart = Date.now() - state.settings.logRetention * 24 * 60 * 60 * 1000;
   state.logs = state.logs.filter(log => {
     const timestamp = Date.parse(log.timestamp);
     return Number.isNaN(timestamp) || timestamp >= retentionStart;
   }).slice(0, 1000);
   await saveState();
+  return entry;
+}
+
+function notificationMatches(level, message) {
+  const isOperationResult = /^(?:Синхронизация завершена(?:\.| успешно,)|Архивное резервирование завершено\.|Проверка архивного задания завершена без сохранения архива\.|Архив не создан:|Ошибка (?:синхронизации|архивного резервирования):|Синхронизация завершена успешно, но снимок истории не создан:|Резервная копия (?:по SSH|на USB) завершена:|Ошибка резервной копии (?:по SSH|на USB):|Данные восстановлены в |Тестовое восстановление прошло успешно:|Ошибка (?:тестового )?восстановления:|Backend перезапущен (?:во время создания снимка истории|до завершения задания)\.)/.test(message);
+  if (!isOperationResult || !['success', 'warning', 'error'].includes(level)) return false;
+  const notifyLevel = state.settings.notifyLevel;
+  return notifyLevel === 'all' ||
+    (notifyLevel === 'warnings_errors' && ['warning', 'error'].includes(level)) ||
+    (notifyLevel === 'errors_only' && level === 'error');
+}
+
+async function sendEmailNotification(subject, text) {
+  const settings = state.settings;
+  if (!settings.notifyEmail || !settings.smtpHost) {
+    throw new Error('Укажите адрес получателя и SMTP-сервер в настройках.');
+  }
+  if (settings.smtpUsername && !settings.smtpPassword) {
+    throw new Error('Для SMTP-пользователя не настроен пароль.');
+  }
+  const transport = nodemailer.createTransport({
+    host: settings.smtpHost,
+    port: settings.smtpPort,
+    secure: settings.smtpSecure,
+    ...(settings.smtpUsername ? { auth: { user: settings.smtpUsername, pass: settings.smtpPassword } } : {}),
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
+  });
+  try {
+    await transport.sendMail({
+      from: settings.notifyEmail,
+      to: settings.notifyEmail,
+      subject: `[Backup Manager] ${subject}`,
+      text,
+    });
+  } finally {
+    transport.close();
+  }
+}
+
+async function addLog(level, message, jobName) {
+  await persistLog(level, message, jobName);
+  if (!notificationMatches(level, message) || !state.settings.notifyEmail || !state.settings.smtpHost) return;
+  void sendEmailNotification(jobName ? `${jobName}: ${level}` : level, message)
+    .catch(error => {
+      const safeMessage = state.settings.smtpPassword
+        ? error.message.replaceAll(state.settings.smtpPassword, '[пароль скрыт]')
+        : error.message;
+      return persistLog('warning', `Не удалось отправить email-уведомление: ${safeMessage}`, jobName)
+        .catch(logError => console.error('Failed to record email notification error:', logError));
+    });
 }
 
 for (const job of interruptedJobs) {
@@ -361,8 +434,99 @@ function validateRetention(value, field, fallback = 10) {
   return retention;
 }
 
+function validateRetentionDays(value, field, fallback = 0) {
+  const days = value === undefined ? fallback : Number(value);
+  if (!Number.isInteger(days) || days < 0 || days > 3650) {
+    const error = new Error(`Срок хранения ${field} должен быть целым числом от 0 до 3650 дней.`);
+    error.status = 400;
+    throw error;
+  }
+  return days;
+}
+
+function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
+  const requestedExcludePatterns = body.excludePatterns === undefined
+    ? defaultExcludePatterns
+    : body.excludePatterns;
+  if (!Array.isArray(requestedExcludePatterns) || requestedExcludePatterns.length > 100 ||
+      requestedExcludePatterns.some(pattern =>
+        typeof pattern !== 'string' || pattern.length > 500 || /[\r\n\0]/.test(pattern))) {
+    const error = new Error('Маски исключения должны быть строками до 500 символов; допускается не более 100 масок.');
+    error.status = 400;
+    throw error;
+  }
+  const smtpHost = typeof body.smtpHost === 'string' ? body.smtpHost.trim() : '';
+  const smtpUsername = typeof body.smtpUsername === 'string' ? body.smtpUsername.trim() : '';
+  const submittedSmtpPassword = typeof body.smtpPassword === 'string' ? body.smtpPassword : '';
+  const notifyEmail = typeof body.notifyEmail === 'string' ? body.notifyEmail.trim() : '';
+  if (body.notifyLevel !== undefined && !['all', 'warnings_errors', 'errors_only'].includes(body.notifyLevel)) {
+    const error = new Error('Выберите режим email-уведомлений.');
+    error.status = 400;
+    throw error;
+  }
+  if (body.smtpSecure !== undefined && typeof body.smtpSecure !== 'boolean') {
+    const error = new Error('Параметр защищённого SMTP-соединения должен быть логическим значением.');
+    error.status = 400;
+    throw error;
+  }
+  const notifyLevel = ['all', 'warnings_errors', 'errors_only'].includes(body.notifyLevel)
+    ? body.notifyLevel
+    : body.notifyOnSuccess
+      ? 'all'
+      : body.notifyOnError === false
+        ? 'errors_only'
+        : 'warnings_errors';
+  const settings = {
+    compression: Boolean(body.compression),
+    deleteExtra: Boolean(body.deleteExtra),
+    verbose: Boolean(body.verbose),
+    inPlace: Boolean(body.inPlace),
+    deleteDelay: Boolean(body.deleteDelay),
+    excludeLargeFiles: Boolean(body.excludeLargeFiles),
+    maxFileSizeMB: body.maxFileSizeMB === undefined ? 50 : Number(body.maxFileSizeMB),
+    excludePatterns: requestedExcludePatterns.map(pattern => pattern.trim()).filter(Boolean),
+    bandwidthLimit: Number(body.bandwidthLimit),
+    retries: Number(body.retries),
+    notifyEmail,
+    notifyLevel,
+    smtpHost,
+    smtpPort: Number(body.smtpPort ?? 587),
+    smtpSecure: Boolean(body.smtpSecure),
+    smtpUsername,
+    smtpPassword: !smtpUsername
+      ? ''
+      : submittedSmtpPassword || (
+        preserveSmtpPassword && smtpUsername === state.settings.smtpUsername
+          ? state.settings.smtpPassword
+          : ''
+      ),
+    logRetention: Number(body.logRetention),
+    parallelJobs: Number(body.parallelJobs),
+  };
+  if (notifyEmail && (notifyEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(notifyEmail))) {
+    const error = new Error('Укажите корректный email-адрес получателя уведомлений.');
+    error.status = 400;
+    throw error;
+  }
+  if (smtpHost.length > 253 || /[\s\r\n/]/.test(smtpHost) ||
+      smtpUsername.length > 256 || /[\r\n]/.test(smtpUsername) ||
+      submittedSmtpPassword.length > 1024 || /[\r\n]/.test(submittedSmtpPassword) ||
+      !Number.isInteger(settings.smtpPort) || settings.smtpPort < 1 || settings.smtpPort > 65535 ||
+      !['all', 'warnings_errors', 'errors_only'].includes(settings.notifyLevel) ||
+      !Number.isSafeInteger(settings.bandwidthLimit) || settings.bandwidthLimit < 0 || settings.bandwidthLimit > 1000000 ||
+      !Number.isInteger(settings.retries) || settings.retries < 1 || settings.retries > 10 ||
+      !Number.isInteger(settings.maxFileSizeMB) || settings.maxFileSizeMB < 1 || settings.maxFileSizeMB > 1000000 ||
+      !Number.isInteger(settings.logRetention) || settings.logRetention < 1 || settings.logRetention > 3650 ||
+      !Number.isInteger(settings.parallelJobs) || settings.parallelJobs !== 1) {
+    const error = new Error('Проверьте SMTP-параметры, ограничение скорости, количество попыток и срок хранения журналов.');
+    error.status = 400;
+    throw error;
+  }
+  return settings;
+}
+
 function runCommand(command, args, options = {}) {
-  const { onStdout, onStderr, jobId, ...spawnOptions } = options;
+  const { onStdout, onStdoutBytes, onStderr, jobId, ...spawnOptions } = options;
   if (jobId && cancelledJobs.has(jobId)) return Promise.reject(new Error('Задание остановлено.'));
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -380,6 +544,7 @@ function runCommand(command, args, options = {}) {
     const appendOutput = (current, chunk) => `${current}${chunk.toString()}`.slice(-100_000);
     child.stdout.on('data', chunk => {
       stdout = appendOutput(stdout, chunk);
+      onStdoutBytes?.(chunk.length);
       onStdout?.(chunk.toString());
     });
     child.stderr.on('data', chunk => {
@@ -942,7 +1107,7 @@ function getTarChangedFiles(error) {
   return changedFiles.length > 0 ? changedFiles : null;
 }
 
-async function createArchive(destination, archiveDirectory, archivePrefix, retention, jobId, onVerify) {
+async function createArchive(destination, archiveDirectory, archivePrefix, retention, retentionDays, jobId, onVerify) {
   await mkdir(archiveDirectory, { recursive: true });
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const archivePath = path.join(archiveDirectory, `${archivePrefix}-${timestamp}.tar.gz`);
@@ -971,15 +1136,22 @@ async function createArchive(destination, archiveDirectory, archivePrefix, reten
   const archives = (await readdir(archiveDirectory, { withFileTypes: true }))
     .filter(entry => entry.isFile() && entry.name.startsWith(`${archivePrefix}-`) && entry.name.endsWith('.tar.gz'))
     .sort((left, right) => right.name.localeCompare(left.name));
-  await Promise.all(archives.slice(retention).map(entry => unlink(path.join(archiveDirectory, entry.name))));
+  const ageCutoff = retentionDays > 0 ? Date.now() - retentionDays * 24 * 60 * 60 * 1000 : 0;
+  const kept = [];
+  for (const archive of archives) {
+    const archivePath = path.join(archiveDirectory, archive.name);
+    const expired = ageCutoff > 0 && (await stat(archivePath)).mtimeMs < ageCutoff;
+    if (expired || kept.length >= retention) await unlink(archivePath);
+    else kept.push(archive);
+  }
   return { skipped: false };
 }
 
-async function createArchiveWithRetry(destination, archiveDirectory, archivePrefix, retention, jobId, jobName, onVerify) {
+async function createArchiveWithRetry(destination, archiveDirectory, archivePrefix, retention, retentionDays, jobId, jobName, onVerify) {
   const maxAttempts = 3;
   let result;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    result = await createArchive(destination, archiveDirectory, archivePrefix, retention, jobId, onVerify);
+    result = await createArchive(destination, archiveDirectory, archivePrefix, retention, retentionDays, jobId, onVerify);
     if (!result.skipped || attempt === maxAttempts) return result;
     await addLog(
       'warning',
@@ -1075,6 +1247,61 @@ function getDeletedFileCount(output) {
   return fileCounts.length ? fileCounts.reduce((total, count) => total + count, 0) : 0;
 }
 
+function getRsyncStatBytes(output, label) {
+  const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const value = output.match(new RegExp(`${escapedLabel}:\\s*([\\d,]+) bytes`, 'i'))?.[1];
+  return value === undefined ? null : Number(value.replaceAll(',', ''));
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} Б`;
+  const units = ['КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ'];
+  let value = bytes;
+  let unitIndex = -1;
+  do {
+    value /= 1024;
+    unitIndex += 1;
+  } while (value >= 1024 && unitIndex < units.length - 1);
+  return `${value.toFixed(1)} ${units[unitIndex]}`;
+}
+
+async function buildStorageEstimate(transferredBytes, versionBytes, additionalBytes) {
+  let freeBytes = null;
+  let capacityError;
+  try {
+    const space = await readMountedSmbSpace();
+    if (space.available) freeBytes = space.freeBytes;
+    else capacityError = space.message;
+  } catch (error) {
+    capacityError = error.message;
+  }
+  return {
+    transferredBytes,
+    versionBytes,
+    additionalBytes,
+    freeBytes,
+    remainingBytes: freeBytes === null || additionalBytes === null ? null : freeBytes - additionalBytes,
+    ...(capacityError ? { capacityError } : {}),
+    calculatedAt: new Date().toISOString(),
+  };
+}
+
+function storageEstimateMessage(estimate) {
+  const transferred = estimate.transferredBytes === null
+    ? 'объём передачи не определён'
+    : `передача около ${formatBytes(estimate.transferredBytes)}`;
+  const additional = estimate.additionalBytes === null
+    ? 'дополнительное место не определено'
+    : `дополнительно потребуется около ${formatBytes(estimate.additionalBytes)}`;
+  const capacity = estimate.freeBytes === null
+    ? estimate.capacityError || 'свободное место определить не удалось'
+    : `свободно ${formatBytes(estimate.freeBytes)}`;
+  const remaining = estimate.remainingBytes !== null && estimate.remainingBytes < 0
+    ? ' — возможна нехватка места'
+    : '';
+  return `Оценка места: ${transferred}; ${additional}; ${capacity}${remaining}.`;
+}
+
 async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPlan }) {
   const job = state.jobs.find(item => item.id === jobId);
   if (!job) return;
@@ -1096,8 +1323,17 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
 
     if (job.mode === 'archive') {
       if (dryRun) {
-        await runCommand('tar', ['-czf', os.devNull, '-C', sourcePath, '.'], { jobId });
-        await addLog('success', 'Проверка архивного задания завершена без сохранения архива.', job.name);
+        let archiveBytes = 0;
+        await runCommand('tar', ['-czf', '-', '-C', sourcePath, '.'], {
+          jobId,
+          onStdoutBytes: bytes => { archiveBytes += bytes; },
+        });
+        job.storageEstimate = await buildStorageEstimate(0, archiveBytes, archiveBytes);
+        await saveState();
+        const estimateLevel = job.storageEstimate.remainingBytes !== null && job.storageEstimate.remainingBytes < 0
+          ? 'warning'
+          : 'success';
+        await addLog(estimateLevel, `Проверка архивного задания завершена без сохранения архива. ${storageEstimateMessage(job.storageEstimate)}`, job.name);
         job.lastStatus = previousStatus;
         return;
       }
@@ -1113,6 +1349,7 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         archiveDirectory,
         'backup',
         job.archiveRetention || 1,
+        job.archiveRetentionDays ?? 0,
         jobId,
         job.name,
         async () => {
@@ -1180,7 +1417,20 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
       const report = deletionSummary.deletionCount
         ? `Будут удалены:${deletionListMessage(deletionSummary)}`
         : 'Проверка завершена. Файлов для удаления не обнаружено.';
-      await addLog(deletionSummary.deletionCount ? 'warning' : 'success', report, job.name);
+      const totalFileBytes = getRsyncStatBytes(result, 'Total file size');
+      const transferredBytes = getRsyncStatBytes(result, 'Total transferred file size');
+      const versionBytes = job.mode === 'history' ? totalFileBytes : 0;
+      const additionalBytes = transferredBytes === null || versionBytes === null
+        ? null
+        : transferredBytes + versionBytes;
+      job.storageEstimate = await buildStorageEstimate(transferredBytes, versionBytes, additionalBytes);
+      await saveState();
+      const estimateInsufficient = job.storageEstimate.remainingBytes !== null && job.storageEstimate.remainingBytes < 0;
+      await addLog(
+        deletionSummary.deletionCount || estimateInsufficient ? 'warning' : 'success',
+        `${report}\n${storageEstimateMessage(job.storageEstimate)}`,
+        job.name,
+      );
       job.lastStatus = previousStatus;
       return;
     }
@@ -1352,6 +1602,7 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
           historyDirectory,
           'snapshot',
           job.historyRetention || 10,
+          job.historyRetentionDays ?? 0,
           jobId,
           job.name,
           async () => {
@@ -1508,12 +1759,7 @@ async function restoreRecoveryEntry(source, target, sourceStats) {
   }
   const args = ['-a', '--no-links', '--no-devices', '--no-specials', '--one-file-system'];
   args.push(sourceStats.isDirectory() ? `${source}${path.sep}` : source, `${target}${path.sep}`);
-  try {
-    await runRsync(args, { source, destination: target });
-  } catch (error) {
-    await addLog('error', `Ошибка восстановления rsync: ${error.message}`);
-    throw error;
-  }
+  await runRsync(args, { source, destination: target });
 }
 
 async function verifyRecoveryRestore(source, sourceStats) {
@@ -1875,6 +2121,111 @@ async function handleRequest(request, response) {
       return sendJson(response, 200, await runSystemDiagnostics());
     }
     if (request.method === 'GET' && url.pathname === '/api/state') return sendJson(response, 200, publicState());
+    if (request.method === 'GET' && url.pathname === '/api/settings/export') {
+      const { smtpPassword, ...settings } = state.settings;
+      return sendJson(response, 200, {
+        format: 'backup-manager-settings',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        settings,
+        smbConfig: {
+          ...state.smbConfig,
+          password: '',
+          connected: false,
+        },
+        jobs: state.jobs.map(job => ({
+          name: job.name,
+          sourcePath: job.sourcePath,
+          enabled: job.enabled,
+          schedule: job.schedule,
+          mode: job.mode || 'sync',
+          ...(job.mode === 'history' ? {
+            historyRetention: job.historyRetention ?? 10,
+            historyRetentionDays: job.historyRetentionDays ?? 0,
+          } : {}),
+          ...(job.mode === 'archive' ? {
+            archiveRetention: job.archiveRetention ?? 1,
+            archiveRetentionDays: job.archiveRetentionDays ?? 0,
+          } : {}),
+        })),
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/settings/import') {
+      if (runningJobs.size > 0) {
+        const error = new Error('Нельзя импортировать настройки, пока выполняются задания.');
+        error.status = 409;
+        throw error;
+      }
+      const body = await readJson(request);
+      if (body.format !== 'backup-manager-settings' || body.version !== 1 ||
+          !body.settings || typeof body.settings !== 'object' || Array.isArray(body.settings) ||
+          !body.smbConfig || typeof body.smbConfig !== 'object' || Array.isArray(body.smbConfig) ||
+          !Array.isArray(body.jobs) || body.jobs.length > 100) {
+        const error = new Error('Файл настроек имеет неподдерживаемый формат или содержит неверные данные.');
+        error.status = 400;
+        throw error;
+      }
+      const importedSettings = normalizeSettings({ ...body.settings, smtpPassword: '' }, { preserveSmtpPassword: false });
+      const importedSmbConfig = ['server', 'share', 'username'].some(key => body.smbConfig[key])
+        ? validateSmbConfig({ ...body.smbConfig, password: '' })
+        : defaultState().smbConfig;
+      const importedJobs = body.jobs.map(job => {
+        if (!job || typeof job !== 'object' || Array.isArray(job)) {
+          const error = new Error('Каждое задание в файле импорта должно быть объектом.');
+          error.status = 400;
+          throw error;
+        }
+        const mode = validateJobMode(job.mode ?? 'sync');
+        const sourcePath = requireString(job.sourcePath, 'путь к каталогу', 1024);
+        if (!path.isAbsolute(sourcePath)) {
+          const error = new Error('Путь к исходному каталогу в файле импорта должен быть абсолютным.');
+          error.status = 400;
+          throw error;
+        }
+        return {
+          id: randomUUID(),
+          name: requireString(job.name, 'название', 100),
+          sourcePath,
+          enabled: Boolean(job.enabled),
+          schedule: validateSchedule(job.schedule),
+          mode,
+          ...(mode === 'history' ? {
+            historyRetention: validateRetention(job.historyRetention, 'снимков истории'),
+            historyRetentionDays: validateRetentionDays(job.historyRetentionDays, 'снимков истории'),
+          } : {}),
+          ...(mode === 'archive' ? {
+            archiveRetention: validateRetention(job.archiveRetention, 'архивов', 1),
+            archiveRetentionDays: validateRetentionDays(job.archiveRetentionDays, 'архивов'),
+          } : {}),
+          size: '—',
+          filesCount: 0,
+          lastRun: null,
+          lastStatus: 'never',
+          verificationStatus: 'not-run',
+        };
+      });
+      const previousState = { settings: state.settings, smbConfig: state.smbConfig, jobs: state.jobs };
+      state.settings = importedSettings;
+      state.smbConfig = { ...importedSmbConfig, password: '', connected: false };
+      state.jobs = importedJobs;
+      try {
+        await saveState();
+      } catch (error) {
+        state.settings = previousState.settings;
+        state.smbConfig = previousState.smbConfig;
+        state.jobs = previousState.jobs;
+        throw error;
+      }
+      await addLog('info', 'Импортированы общие настройки и задания. Пароли SMB и SMTP необходимо настроить повторно.');
+      return sendJson(response, 200, { ok: true, jobsImported: importedJobs.length });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/settings/test-email') {
+      await sendEmailNotification(
+        'Проверка настроек SMTP',
+        'Тестовое сообщение Backup Manager. Если вы его получили, настройки SMTP работают.',
+      );
+      return sendJson(response, 200, { ok: true });
+    }
     if (request.method === 'GET' && url.pathname === '/api/updates') {
       return sendJson(response, 200, await checkForUpdate());
     }
@@ -1946,8 +2297,14 @@ async function handleRequest(request, response) {
         lastStatus: 'never',
         verificationStatus: 'not-run',
       };
-      if (mode === 'history') job.historyRetention = validateRetention(body.historyRetention, 'снимков истории');
-      if (mode === 'archive') job.archiveRetention = validateRetention(body.archiveRetention, 'архивов', 1);
+      if (mode === 'history') {
+        job.historyRetention = validateRetention(body.historyRetention, 'снимков истории');
+        job.historyRetentionDays = validateRetentionDays(body.historyRetentionDays, 'снимков истории', 365);
+      }
+      if (mode === 'archive') {
+        job.archiveRetention = validateRetention(body.archiveRetention, 'архивов', 1);
+        job.archiveRetentionDays = validateRetentionDays(body.archiveRetentionDays, 'архивов', 365);
+      }
       if (!path.isAbsolute(job.sourcePath)) {
         const error = new Error('Путь к исходному каталогу должен быть абсолютным.');
         error.status = 400;
@@ -1966,7 +2323,8 @@ async function handleRequest(request, response) {
       if (request.method === 'PATCH') {
         if (runningJobs.has(job.id)) return sendJson(response, 409, { error: 'Нельзя редактировать задание во время выполнения.' });
         const body = await readJson(request);
-        const mode = 'mode' in body ? validateJobMode(body.mode) : job.mode || 'sync';
+        const previousMode = job.mode || 'sync';
+        const mode = 'mode' in body ? validateJobMode(body.mode) : previousMode;
         if ('enabled' in body) job.enabled = Boolean(body.enabled);
         if ('schedule' in body) job.schedule = validateSchedule(body.schedule);
         if ('name' in body) job.name = requireString(body.name, 'название', 100);
@@ -1982,13 +2340,29 @@ async function handleRequest(request, response) {
         job.mode = mode;
         if (mode === 'history' && ('historyRetention' in body || !job.historyRetention)) {
           job.historyRetention = validateRetention(body.historyRetention ?? job.historyRetention, 'снимков истории');
-        } else if (mode !== 'history') {
+        }
+        if (mode === 'history') {
+          job.historyRetentionDays = validateRetentionDays(
+            body.historyRetentionDays ?? job.historyRetentionDays,
+            'снимков истории',
+            previousMode === 'history' ? 0 : 365,
+          );
+        } else {
           delete job.historyRetention;
+          delete job.historyRetentionDays;
         }
         if (mode === 'archive' && ('archiveRetention' in body || !job.archiveRetention)) {
           job.archiveRetention = validateRetention(body.archiveRetention ?? job.archiveRetention, 'архивов', 1);
-        } else if (mode !== 'archive') {
+        }
+        if (mode === 'archive') {
+          job.archiveRetentionDays = validateRetentionDays(
+            body.archiveRetentionDays ?? job.archiveRetentionDays,
+            'архивов',
+            previousMode === 'archive' ? 0 : 365,
+          );
+        } else {
           delete job.archiveRetention;
+          delete job.archiveRetentionDays;
         }
         if (job.pendingDeletionApproval) {
           job.lastStatus = job.pendingDeletionApproval.previousStatus;
@@ -2128,11 +2502,16 @@ async function handleRequest(request, response) {
         error.status = 409;
         throw error;
       }
-      await restoreRecoveryEntry(source, target, sourceStats);
-      if (process.getuid?.() === 0) {
-        await setRecoveryOwner(target, targetParentStats.uid, targetParentStats.gid);
+      try {
+        await restoreRecoveryEntry(source, target, sourceStats);
+        if (process.getuid?.() === 0) {
+          await setRecoveryOwner(target, targetParentStats.uid, targetParentStats.gid);
+        }
+        await addLog('success', `Данные восстановлены в ${target}.`);
+      } catch (error) {
+        await addLog('error', `Ошибка восстановления: ${error.message}`);
+        throw error;
       }
-      await addLog('success', `Данные восстановлены в ${target}.`);
       return sendJson(response, 200, { ok: true });
     }
 
@@ -2145,8 +2524,13 @@ async function handleRequest(request, response) {
         error.status = 400;
         throw error;
       }
-      await verifyRecoveryRestore(source, sourceStats);
-      await addLog('success', `Тестовое восстановление прошло успешно: ${body.path}.`);
+      try {
+        await verifyRecoveryRestore(source, sourceStats);
+        await addLog('success', `Тестовое восстановление прошло успешно: ${body.path}.`);
+      } catch (error) {
+        await addLog('error', `Ошибка тестового восстановления: ${error.message}`);
+        throw error;
+      }
       return sendJson(response, 200, { ok: true });
     }
 
@@ -2470,43 +2854,7 @@ async function handleRequest(request, response) {
 
     if (request.method === 'PUT' && url.pathname === '/api/settings') {
       const body = await readJson(request);
-      const requestedExcludePatterns = body.excludePatterns === undefined
-        ? defaultExcludePatterns
-        : body.excludePatterns;
-      if (!Array.isArray(requestedExcludePatterns) || requestedExcludePatterns.length > 100 ||
-          requestedExcludePatterns.some(pattern =>
-            typeof pattern !== 'string' || pattern.length > 500 || /[\r\n\0]/.test(pattern))) {
-        const error = new Error('Маски исключения должны быть строками до 500 символов; допускается не более 100 масок.');
-        error.status = 400;
-        throw error;
-      }
-      const settings = {
-        compression: Boolean(body.compression),
-        deleteExtra: Boolean(body.deleteExtra),
-        verbose: Boolean(body.verbose),
-        inPlace: Boolean(body.inPlace),
-        deleteDelay: Boolean(body.deleteDelay),
-        excludeLargeFiles: Boolean(body.excludeLargeFiles),
-        maxFileSizeMB: body.maxFileSizeMB === undefined ? 50 : Number(body.maxFileSizeMB),
-        excludePatterns: requestedExcludePatterns.map(pattern => pattern.trim()).filter(Boolean),
-        bandwidthLimit: Number(body.bandwidthLimit),
-        retries: Number(body.retries),
-        notifyEmail: typeof body.notifyEmail === 'string' ? body.notifyEmail.trim() : '',
-        notifyOnError: Boolean(body.notifyOnError),
-        notifyOnSuccess: Boolean(body.notifyOnSuccess),
-        logRetention: Number(body.logRetention),
-        parallelJobs: Number(body.parallelJobs),
-      };
-      if (      !Number.isSafeInteger(settings.bandwidthLimit) || settings.bandwidthLimit < 0 || settings.bandwidthLimit > 1000000 ||
-          !Number.isInteger(settings.retries) || settings.retries < 1 || settings.retries > 10 ||
-      !Number.isInteger(settings.maxFileSizeMB) || settings.maxFileSizeMB < 1 || settings.maxFileSizeMB > 1000000 ||
-      !Number.isInteger(settings.logRetention) || settings.logRetention < 1 || settings.logRetention > 3650 ||
-          !Number.isInteger(settings.parallelJobs) || settings.parallelJobs !== 1) {
-        const error = new Error('Проверьте ограничения скорости, количество попыток и срок хранения журналов.');
-        error.status = 400;
-        throw error;
-      }
-      state.settings = settings;
+      state.settings = normalizeSettings(body);
       for (const job of state.jobs) {
         if (!job.pendingDeletionApproval) continue;
         job.lastStatus = job.pendingDeletionApproval.previousStatus;
@@ -2514,7 +2862,7 @@ async function handleRequest(request, response) {
       }
       await saveState();
       await addLog('info', 'Сохранены общие настройки.');
-      return sendJson(response, 200, state.settings);
+      return sendJson(response, 200, publicState().settings);
     }
 
     return sendJson(response, 404, { error: 'API-метод не найден.' });

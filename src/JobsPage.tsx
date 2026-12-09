@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api, LocalDirectory } from './api';
+import { api, formatBytes, LocalDirectory } from './api';
 import { BackupJob, BackupMode, NewBackupJob, ScheduleConfig } from './types';
 import { DeletionApprovalPanel } from './DeletionApprovalPanel';
 
@@ -12,7 +12,7 @@ interface JobsPageProps {
   onConfirmDeletion: (id: string, token: string) => void;
   onCancelDeletion: (id: string, token: string) => void;
   onAddJob: (job: NewBackupJob) => void;
-  onUpdateJob: (id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'archiveRetention'>) => void;
+  onUpdateJob: (id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'historyRetentionDays' | 'archiveRetention' | 'archiveRetentionDays'>) => void;
   onDeleteJob: (id: string) => void;
   canRunBackups: boolean;
 }
@@ -108,7 +108,9 @@ export const JobsPage: React.FC<JobsPageProps> = ({
       sourcePath: job.sourcePath,
       mode: job.mode || 'sync',
       historyRetention: job.historyRetention ?? 10,
+      historyRetentionDays: job.historyRetentionDays ?? 0,
       archiveRetention: job.archiveRetention ?? 1,
+      archiveRetentionDays: job.archiveRetentionDays ?? 0,
       enabled: job.enabled,
       schedule: { ...job.schedule },
     });
@@ -197,8 +199,14 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                   setNewJob(current => ({
                     ...current,
                     mode,
-                    ...(mode === 'history' ? { historyRetention: current.historyRetention ?? 10 } : {}),
-                    ...(mode === 'archive' ? { archiveRetention: current.archiveRetention ?? 1 } : {}),
+                    ...(mode === 'history' ? {
+                      historyRetention: current.historyRetention ?? 10,
+                      historyRetentionDays: current.historyRetentionDays ?? 365,
+                    } : {}),
+                    ...(mode === 'archive' ? {
+                      archiveRetention: current.archiveRetention ?? 1,
+                      archiveRetentionDays: current.archiveRetentionDays ?? 365,
+                    } : {}),
                   }));
                 }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
@@ -254,6 +262,16 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                   onChange={event => setNewJob({ ...newJob, historyRetention: Number(event.target.value) })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                 />
+                <label className="block text-xs font-medium text-slate-600 mt-3 mb-1">Срок хранения (дней, 0 — без ограничения)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  step={1}
+                  value={newJob.historyRetentionDays ?? 365}
+                  onChange={event => setNewJob({ ...newJob, historyRetentionDays: Number(event.target.value) })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
               </div>
             )}
             {newJob.mode === 'archive' && (
@@ -266,6 +284,16 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                   step={1}
                   value={newJob.archiveRetention ?? 1}
                   onChange={event => setNewJob({ ...newJob, archiveRetention: Number(event.target.value) })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+                <label className="block text-xs font-medium text-slate-600 mt-3 mb-1">Срок хранения (дней, 0 — без ограничения)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  step={1}
+                  value={newJob.archiveRetentionDays ?? 365}
+                  onChange={event => setNewJob({ ...newJob, archiveRetentionDays: Number(event.target.value) })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                 />
               </div>
@@ -327,6 +355,17 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                   {job.mode === 'history' && job.syncStatus && job.historyStatus && (
                     <p className="mt-1 text-xs text-slate-500">
                       Синхронизация: {syncStatusLabels[job.syncStatus]}; снимок истории: {historyStatusLabels[job.historyStatus]}.
+                    </p>
+                  )}
+                  {job.storageEstimate && (
+                    <p className={`mt-2 text-xs ${job.storageEstimate.remainingBytes != null && job.storageEstimate.remainingBytes < 0 ? 'text-amber-700' : 'text-slate-500'}`}>
+                      Оценка места: передача {job.storageEstimate.transferredBytes == null ? 'не определена' : formatBytes(job.storageEstimate.transferredBytes)};
+                      {job.storageEstimate.versionBytes != null && job.storageEstimate.versionBytes > 0 && `; новая версия ≈ ${formatBytes(job.storageEstimate.versionBytes)}`}
+                      {' '}дополнительно {job.storageEstimate.additionalBytes == null ? 'не определено' : formatBytes(job.storageEstimate.additionalBytes)};
+                      {job.storageEstimate.freeBytes != null && `; свободно ${formatBytes(job.storageEstimate.freeBytes)}`}
+                      {job.storageEstimate.remainingBytes != null && `; после копирования около ${formatBytes(Math.max(0, job.storageEstimate.remainingBytes))} свободно`}
+                      {job.storageEstimate.remainingBytes != null && job.storageEstimate.remainingBytes < 0 && ' — возможно, места не хватит'}
+                      {job.storageEstimate.capacityError && `; не удалось получить свободное место: ${job.storageEstimate.capacityError}`}
                     </p>
                   )}
                   <p className={`mt-1 text-xs ${
@@ -414,10 +453,10 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                     <button
                       onClick={() => onDryRunJob(job.id)}
                       disabled={!canRunBackups}
-                      title="Проверить изменения без передачи и удаления файлов"
+                      title="Оценить изменения и требуемое место без передачи и удаления файлов"
                       className="px-3 py-1.5 bg-indigo-50 text-indigo-700 text-xs rounded-lg hover:bg-indigo-100 transition-colors flex items-center gap-1 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <i className="fa-solid fa-magnifying-glass"></i> Проверить
+                      <i className="fa-solid fa-magnifying-glass"></i> Оценить
                     </button>
                   </>
                 )}

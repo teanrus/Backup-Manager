@@ -34,7 +34,7 @@ install: build
 	sudo install -m 644 rpm-build/SOURCES/backup-manager.conf /etc/nginx/conf.d/
 	sudo install -m 644 rpm-build/SOURCES/backup-manager-api.service /usr/lib/systemd/system/
 	sudo install -m 644 rpm-build/SOURCES/backup-manager.desktop /usr/share/applications/
-	sudo install -m 644 assets/backup-manager.svg /usr/share/icons/hicolor/scalable/apps/backup-manager.svg
+	sudo install -m 644 assets/backup-manager.svg /usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg
 	sudo update-desktop-database >/dev/null 2>&1 || true
 	sudo install -d -m 700 /var/lib/backup-manager
 	sudo systemctl daemon-reload

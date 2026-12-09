@@ -19,6 +19,7 @@
     "date-fns": "^2.30.0",
     "framer-motion": "^11.16.1",
     "lucide-react": "^0.294.0",
+    "nodemailer": "^10.6.5",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "recharts": "^2.10.0"
@@ -33,6 +34,6 @@
     "typescript": "^5.7.0",
     "vite": "^6.3.5"
   },
-  "version": "3.2.5",
-  "packageRelease": 2
+  "version": "3.3.0",
+  "packageRelease": 0
 }

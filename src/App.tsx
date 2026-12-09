@@ -21,7 +21,8 @@ const emptyState: AppState = {
     compression: true, deleteExtra: false, verbose: false, inPlace: false, deleteDelay: false,
     excludeLargeFiles: false, maxFileSizeMB: 50, excludePatterns: [],
     bandwidthLimit: 0, retries: 3,
-    notifyEmail: '', notifyOnError: true, notifyOnSuccess: false, logRetention: 30, parallelJobs: 1,
+    notifyEmail: '', notifyLevel: 'warnings_errors', smtpHost: '', smtpPort: 587, smtpSecure: false,
+    smtpUsername: '', smtpPassword: '', smtpPasswordConfigured: false, logRetention: 30, parallelJobs: 1,
   },
   backend: { platform: 'unknown', canRunBackups: false },
 };
@@ -92,7 +93,7 @@ function App() {
     void perform(() => api.addJob(job));
   }, [perform]);
 
-  const handleUpdateJob = useCallback((id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'archiveRetention'>) => {
+  const handleUpdateJob = useCallback((id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'historyRetentionDays' | 'archiveRetention' | 'archiveRetentionDays'>) => {
     void perform(() => api.updateJob(id, job));
   }, [perform]);
 
@@ -114,6 +115,10 @@ function App() {
     return perform(() => api.saveSettings(settings));
   }, [perform]);
 
+  const handleImportSettings = useCallback((settings: unknown) => {
+    return perform(() => api.importSettings(settings));
+  }, [perform]);
+
   const renderPage = () => {
     switch (currentPage) {
       case 'dashboard':
@@ -133,7 +138,14 @@ function App() {
       case 'diagnostics':
         return <DiagnosticsPage />;
       case 'settings':
-        return <SettingsPage settings={appState.settings} backupMountPoint={appState.smbConfig.mountPoint} onSave={handleSaveSettings} />;
+        return (
+          <SettingsPage
+            settings={appState.settings}
+            backupMountPoint={appState.smbConfig.mountPoint}
+            onSave={handleSaveSettings}
+            onImport={handleImportSettings}
+          />
+        );
       case 'about':
         return <AboutPage />;
       default:

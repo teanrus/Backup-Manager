@@ -103,7 +103,7 @@ cp "$PROJECT_DIR/server/updater.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/install-package-update.sh" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/package.json" ~/rpmbuild/SOURCES/server/
 
-cp "$PROJECT_DIR/assets/backup-manager.svg" ~/rpmbuild/SOURCES/$PKG_NAME.svg
+cp "$PROJECT_DIR/assets/backup-manager.svg" ~/rpmbuild/SOURCES/teanrus-backup-manager.svg
 echo "  ✓ Иконка найдена и скопирована"
 
 echo "✓ Структура rpmbuild подготовлена"
@@ -117,7 +117,7 @@ cd ~/rpmbuild
 
 # Проверка что все файлы на месте
 MISSING=0
-for f in backup.sh backup-all.sh mount-smb.sh setup.sh backup.conf backup-manager.conf backup-manager.desktop backup-manager-api.service backup-manager.svg LICENSE; do
+for f in backup.sh backup-all.sh mount-smb.sh setup.sh backup.conf backup-manager.conf backup-manager.desktop backup-manager-api.service teanrus-backup-manager.svg LICENSE; do
     if [ ! -f "SOURCES/$f" ]; then
         echo "  ⚠ Отсутствует: SOURCES/$f"
         MISSING=$((MISSING + 1))
