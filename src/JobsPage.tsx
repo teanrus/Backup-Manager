@@ -360,9 +360,17 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                     <div className="mt-3 w-full">
                       <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
                         <span>{job.progressMessage || 'Задание выполняется…'}</span>
-                        {job.progress != null && <span>{job.progress}%</span>}
+                        {job.progress != null && <span>{job.progress}% из 100%</span>}
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        role="progressbar"
+                        aria-label="Прогресс резервного копирования"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={job.progress ?? undefined}
+                        aria-valuetext={job.progress == null ? job.progressMessage || 'Задание выполняется' : `${job.progress}% из 100%`}
+                        className="h-2 overflow-hidden rounded-full bg-slate-100"
+                      >
                         <div
                           className={`h-full rounded-full bg-blue-500 transition-all ${job.progress == null ? 'w-1/4 animate-pulse' : ''}`}
                           style={job.progress == null ? undefined : { width: `${job.progress}%` }}

@@ -32,6 +32,7 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [connectionError, setConnectionError] = useState('');
   const [operationError, setOperationError] = useState('');
+  const hasRunningJobs = appState.jobs.some(job => job.lastStatus === 'running');
 
   const refresh = useCallback(async () => {
     try {
@@ -46,9 +47,9 @@ function App() {
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 4000);
+    const timer = window.setInterval(() => void refresh(), hasRunningJobs ? 1000 : 4000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, hasRunningJobs]);
 
   const perform = useCallback(async (operation: () => Promise<unknown>): Promise<boolean> => {
     try {

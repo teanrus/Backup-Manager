@@ -139,7 +139,19 @@ fi
 if [ "$restore" -eq 1 ]; then
   if [ -d "$source_arg" ]; then cp -a "$source_arg/." "$previous"; else cp -a "$source_arg" "$previous"; fi
 fi
-printf " 50%%\\r" >&2
+if [ -f "$RSYNC_PROGRESS_FLAG" ]; then
+  sleep 0.2
+  printf " 10%%\\r" >&2
+  sleep 0.2
+  printf " 35%%\\r" >&2
+  sleep 0.2
+  printf " 80%%\\r" >&2
+  sleep 0.2
+  printf "100%%\\r" >&2
+  sleep 0.2
+else
+  printf " 50%%\\r" >&2
+fi
 printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
 `,
     { mode: 0o755 },
@@ -166,6 +178,7 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
       BACKUP_MANAGER_API_TOKEN_FILE: tokenPath,
       RSYNC_ARGS_LOG: path.join(dataDir, 'rsync-args.txt'),
       RSYNC_CHANGED_DELETION_FLAG: path.join(dataDir, 'rsync-changed-deletion'),
+      RSYNC_PROGRESS_FLAG: path.join(dataDir, 'rsync-progress'),
       RSYNC_ERROR_FLAG: path.join(dataDir, 'rsync-error'),
       RSYNC_WAIT_FLAG: path.join(dataDir, 'rsync-wait'),
       TAR_CHANGED_FLAG: path.join(dataDir, 'tar-changed'),
@@ -783,6 +796,51 @@ test('backup verifies copied file contents and marks checksum mismatches as erro
       log.message.includes('Проверка целостности не пройдена') && log.message.includes('payload.txt')));
   } finally {
     await rm(path.join(dataDir, 'rsync-verify-mismatch'), { force: true });
+  }
+});
+
+test('backup publishes incremental rsync progress before completing', async () => {
+  const sourcePath = path.join(dataDir, 'progress-source');
+  const mountPoint = path.join(dataDir, 'progress-mount');
+  const progressFlag = path.join(dataDir, 'rsync-progress');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'payload.txt'), 'backup payload');
+  await writeFile(progressFlag, '');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint,
+    }),
+  });
+  const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Progress check', sourcePath, enabled: false, schedule: { type: 'manual' },
+    }),
+  });
+  const job = await jobResponse.json();
+  const observedProgress = new Set();
+
+  try {
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+    let completedJob;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      completedJob = state.jobs.find(item => item.id === job.id);
+      if (completedJob?.progress != null) observedProgress.add(completedJob.progress);
+      if (completedJob?.lastStatus === 'success' || completedJob?.lastStatus === 'error') break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+
+    assert.equal(completedJob?.lastStatus, 'success');
+    for (const progress of [0, 10, 35, 80, 100]) {
+      assert.ok(observedProgress.has(progress), `Expected to observe ${progress}% progress`);
+    }
+  } finally {
+    await rm(progressFlag, { force: true });
   }
 });
 

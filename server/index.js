@@ -1254,6 +1254,12 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
     if (cancelledJobs.has(jobId)) throw new Error('Задание остановлено.');
     let actualDeletions;
     for (let attempt = 1; attempt <= settings.retries; attempt += 1) {
+      progressOutput = '';
+      job.progress = 0;
+      job.progressMessage = settings.retries > 1
+        ? `Передача данных (попытка ${attempt}/${settings.retries})`
+        : 'Передача данных';
+      await saveState();
       const deletionCollector = settings.deleteExtra ? createDeletionCollector() : null;
       try {
         result = await runRsync(buildRsyncArgs(false), {
@@ -1268,7 +1274,6 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
             const percentages = [...progressOutput.matchAll(/(\d{1,3})%/g)];
             if (percentages.length) {
               job.progress = Math.min(100, Number(percentages.at(-1)[1]));
-              job.progressMessage = `Передача данных: ${job.progress}%`;
             }
           },
         });
