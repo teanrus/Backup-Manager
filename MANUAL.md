@@ -82,9 +82,9 @@
 Проверенная совместимость:
 
 | Операционная система | Формат пакета |
-| --------------------------------------- | ------------------------- |
-| Astra Linux Special Edition 1.8 | DEB |
-| РЕД ОС 7.3 / 8 и новее | RPM |
+| --- | --- |
+| Debian / Ubuntu / Astra Linux | DEB |
+| Альт / РЕД ОС / РОСА | RPM |
 
 Для других Debian- и RPM- совместимых дистрибутивов возможность установки зависит от наличия необходимых системных компонентов и совместимости пакетов.
 
@@ -295,7 +295,7 @@ sudo /usr/share/backup-manager/scripts/setup.sh
 
 *меню с ярлыком Backup Manager в Astra Linux SE*
 
-![меню с ярлыком Backup Manager](assets/screenshots/desktop-app-menu.png)
+![меню с ярлыком Backup Manager](assets/screenshots/screenshot-71.png)
 
 *меню с ярлыком Backup Manager в РЕД ОС*
 
