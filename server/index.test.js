@@ -123,7 +123,17 @@ for arg in "$@"; do
   previous=$arg
 done
 if [ "$verification" -eq 1 ]; then
-  if [ -f "$RSYNC_VERIFY_MISMATCH_FLAG" ]; then printf '>f+++++++++ payload.txt\\n'; fi
+  if [ -f "$RSYNC_VERIFY_MISMATCH_FLAG" ]; then
+    printf '>f+++++++++ payload.txt\\n'
+  else
+    metadata_options_missing=0
+    for expected in --no-perms --no-owner --no-group --no-times --no-acls --no-xattrs; do
+      found=0
+      for arg in "$@"; do [ "$arg" = "$expected" ] && found=1; done
+      if [ "$found" -eq 0 ]; then metadata_options_missing=1; fi
+    done
+    if [ "$metadata_options_missing" -eq 1 ]; then printf '.f...pog... metadata-only.txt\\n'; fi
+  fi
   exit 0
 fi
 if [ "$restore" -eq 1 ]; then
@@ -136,7 +146,7 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
   );
   await writeFile(
     path.join(mockBinDir, 'tar'),
-    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TAR_ARGS_LOG"\nif [ "$1" = "-tzf" ]; then\n  if [ -f "$TAR_VERIFY_ERROR_FLAG" ]; then printf \'tar: This does not look like a tar archive\\n\' >&2; exit 2; fi\n  exit 0\nfi\nif [ "$1" = "--compare" ]; then\n  if [ -f "$TAR_COMPARE_ERROR_FLAG" ]; then printf \'tar: ./payload.txt: Contents differ\\n\' >&2; exit 1; fi\n  exit 0\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-czf" ]; then\n    shift\n    : > "$1"\n    if [ -f "$TAR_CHANGED_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./removed.txt: file removed before we read it\\ntar: Exiting with failure status due to previous errors\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_OTHER_ERROR_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./missing.txt: No such file or directory\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_DISK_FULL_FLAG" ]; then printf \'tar: .: Cannot write: No space left on device\\n\' >&2; exit 2; fi\n    exit 0\n  fi\n  shift\ndone\nexit 0\n',
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TAR_ARGS_LOG"\nif [ "$1" = "-tzf" ]; then\n  if [ -f "$TAR_VERIFY_ERROR_FLAG" ]; then printf \'tar: This does not look like a tar archive\\n\' >&2; exit 2; fi\n  exit 0\nfi\nif [ "$1" = "--compare" ]; then\n  if [ -f "$TAR_COMPARE_ERROR_FLAG" ]; then printf \'tar: ./payload.txt: Contents differ\\n\' >&2; exit 1; fi\n  exit 0\nfi\nif [ "$1" = "--no-same-owner" ]; then\n  if [ -f "$TAR_RESTORE_ERROR_FLAG" ]; then printf \'tar: test extraction failed\\n\' >&2; exit 2; fi\n  while [ "$#" -gt 0 ]; do\n    if [ "$1" = "-C" ]; then shift; printf \'restored from archive\\n\' > "$1/restored-from-archive.txt"; exit 0; fi\n    shift\n  done\n  exit 2\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-czf" ]; then\n    shift\n    : > "$1"\n    if [ -f "$TAR_CHANGED_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./removed.txt: file removed before we read it\\ntar: Exiting with failure status due to previous errors\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_OTHER_ERROR_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./missing.txt: No such file or directory\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_DISK_FULL_FLAG" ]; then printf \'tar: .: Cannot write: No space left on device\\n\' >&2; exit 2; fi\n    exit 0\n  fi\n  shift\ndone\nexit 0\n',
     { mode: 0o755 },
   );
   await chmod(mockBinDir, 0o755);
@@ -161,6 +171,7 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
       TAR_CHANGED_FLAG: path.join(dataDir, 'tar-changed'),
       TAR_VERIFY_ERROR_FLAG: path.join(dataDir, 'tar-verify-error'),
       TAR_COMPARE_ERROR_FLAG: path.join(dataDir, 'tar-compare-error'),
+      TAR_RESTORE_ERROR_FLAG: path.join(dataDir, 'tar-restore-error'),
       TAR_OTHER_ERROR_FLAG: path.join(dataDir, 'tar-other-error'),
       TAR_DISK_FULL_FLAG: path.join(dataDir, 'tar-disk-full'),
       TAR_ARGS_LOG: path.join(dataDir, 'tar-args.txt'),
@@ -1173,6 +1184,39 @@ test('recovery lists and downloads files and rejects paths outside the machine r
   assert.equal(restoredNestedFileStats.uid, restoreParentStats.uid);
   assert.equal(restoredNestedFileStats.gid, restoreParentStats.gid);
   assert.equal(await readFile(path.join(restoredDirectory, 'secret.txt'), 'utf8'), 'restored directory');
+
+  const archiveDirectory = path.join(machineRoot, 'Archives');
+  await mkdir(archiveDirectory);
+  const archivePath = path.join(archiveDirectory, 'backup.tar.gz');
+  await writeFile(archivePath, 'test archive');
+  const temporaryRestoreEntries = async () =>
+    (await readdir(os.tmpdir())).filter(name => name.startsWith('backup-manager-restore-test-')).sort();
+  const temporaryEntriesBefore = await temporaryRestoreEntries();
+  for (const recoveryPath of ['Documents/readme.txt', 'Private', 'Archives/backup.tar.gz']) {
+    const verifyResponse = await apiRequest(`${baseUrl}/api/recovery/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: recoveryPath }),
+    });
+    assert.equal(verifyResponse.status, 200);
+    assert.deepEqual(await verifyResponse.json(), { ok: true });
+  }
+  assert.ok((await readFile(path.join(dataDir, 'tar-args.txt'), 'utf8')).includes('-xzf'));
+  assert.deepEqual(await temporaryRestoreEntries(), temporaryEntriesBefore);
+
+  await writeFile(path.join(dataDir, 'tar-restore-error'), '');
+  try {
+    const failedVerifyResponse = await apiRequest(`${baseUrl}/api/recovery/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'Archives/backup.tar.gz' }),
+    });
+    assert.equal(failedVerifyResponse.status, 500);
+    assert.match((await failedVerifyResponse.json()).error, /test extraction failed/);
+    assert.deepEqual(await temporaryRestoreEntries(), temporaryEntriesBefore);
+  } finally {
+    await rm(path.join(dataDir, 'tar-restore-error'), { force: true });
+  }
 
   const nonEmptyTarget = path.join(dataDir, 'non-empty-restore');
   await mkdir(nonEmptyTarget);

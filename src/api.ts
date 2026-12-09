@@ -222,6 +222,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path: relativePath, targetPath }),
     }),
+  verifyRecoveryRestore: (relativePath: string) =>
+    request<{ ok: boolean }>('/api/recovery/verify', {
+      method: 'POST',
+      body: JSON.stringify({ path: relativePath }),
+    }),
   downloadRecoveryFile: async (relativePath: string): Promise<Blob> => {
     const response = await fetch(`/api/recovery/download?path=${encodeURIComponent(relativePath)}`);
     if (!response.ok) {

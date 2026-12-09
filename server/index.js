@@ -469,6 +469,12 @@ async function verifyRsyncCopy(args, { jobId, source, destination }) {
     '--dry-run',
     '--itemize-changes',
     '--out-format=%i %n%L',
+    '--no-perms',
+    '--no-owner',
+    '--no-group',
+    '--no-times',
+    '--no-acls',
+    '--no-xattrs',
     ...args.slice(-2),
   ];
   const output = await runRsync(verificationArgs, { jobId, source, destination });
@@ -1490,6 +1496,43 @@ async function resolveRecoveryPath(relativePath) {
   return target;
 }
 
+async function restoreRecoveryEntry(source, target, sourceStats) {
+  if (sourceStats.isFile() && source.endsWith('.tar.gz')) {
+    await runCommand('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', source, '-C', target]);
+    return;
+  }
+  const args = ['-a', '--no-links', '--no-devices', '--no-specials', '--one-file-system'];
+  args.push(sourceStats.isDirectory() ? `${source}${path.sep}` : source, `${target}${path.sep}`);
+  try {
+    await runRsync(args, { source, destination: target });
+  } catch (error) {
+    await addLog('error', `Ошибка восстановления rsync: ${error.message}`);
+    throw error;
+  }
+}
+
+async function verifyRecoveryRestore(source, sourceStats) {
+  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'backup-manager-restore-test-'));
+  const target = path.join(temporaryDirectory, 'restored');
+  let restoreError;
+  try {
+    assertSeparatePaths(await realpath(temporaryDirectory), path.resolve(state.smbConfig.mountPoint));
+    await mkdir(target);
+    await restoreRecoveryEntry(source, target, sourceStats);
+  } catch (error) {
+    restoreError = error;
+    throw error;
+  } finally {
+    try {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    } catch (cleanupError) {
+      const message = `Не удалось удалить временные данные тестового восстановления ${temporaryDirectory}: ${cleanupError.message}`;
+      if (restoreError) throw new Error(`${restoreError.message}\n${message}`, { cause: restoreError });
+      throw new Error(message, { cause: cleanupError });
+    }
+  }
+}
+
 async function listRecoveryEntries(relativePath) {
   const directory = await resolveRecoveryPath(relativePath);
   const directoryStats = await stat(directory);
@@ -2080,22 +2123,25 @@ async function handleRequest(request, response) {
         error.status = 409;
         throw error;
       }
-      if (sourceStats.isFile() && source.endsWith('.tar.gz')) {
-        await runCommand('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', source, '-C', target]);
-      } else {
-        const args = ['-a', '--no-links', '--no-devices', '--no-specials', '--one-file-system'];
-        args.push(sourceStats.isDirectory() ? `${source}${path.sep}` : source, `${target}${path.sep}`);
-        try {
-          await runRsync(args, { source, destination: target });
-        } catch (error) {
-          await addLog('error', `Ошибка восстановления rsync: ${error.message}`);
-          throw error;
-        }
-      }
+      await restoreRecoveryEntry(source, target, sourceStats);
       if (process.getuid?.() === 0) {
         await setRecoveryOwner(target, targetParentStats.uid, targetParentStats.gid);
       }
       await addLog('success', `Данные восстановлены в ${target}.`);
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/recovery/verify') {
+      const body = await readJson(request);
+      const source = await resolveRecoveryPath(body.path);
+      const sourceStats = await stat(source);
+      if (!sourceStats.isFile() && !sourceStats.isDirectory()) {
+        const error = new Error('Выбранный объект нельзя восстановить.');
+        error.status = 400;
+        throw error;
+      }
+      await verifyRecoveryRestore(source, sourceStats);
+      await addLog('success', `Тестовое восстановление прошло успешно: ${body.path}.`);
       return sendJson(response, 200, { ok: true });
     }
 

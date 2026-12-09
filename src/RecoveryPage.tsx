@@ -67,6 +67,20 @@ export const RecoveryPage: React.FC = () => {
     }
   };
 
+  const verifyRestore = async (entry: RecoveryEntry) => {
+    setBusyPath(entry.path);
+    setError('');
+    setMessage('');
+    try {
+      await api.verifyRecoveryRestore(entry.path);
+      setMessage(`Проверка восстановления «${entry.name}» пройдена. Временные данные удалены.`);
+    } catch (verificationError) {
+      setError(verificationError instanceof Error ? verificationError.message : 'Не удалось проверить восстановление.');
+    } finally {
+      setBusyPath('');
+    }
+  };
+
   const parentPath = currentPath.split('/').slice(0, -1).join('/');
 
   return (
@@ -74,6 +88,9 @@ export const RecoveryPage: React.FC = () => {
       <div>
         <h2 className="text-2xl font-bold text-slate-800">Восстановление</h2>
         <p className="text-slate-500 text-sm mt-1">Файлы, каталоги и архивы на SMB-сервере для этой машины</p>
+        <p className="text-slate-500 text-xs mt-1">
+          Проверка восстановления временно восстанавливает выбранные данные на этот компьютер и удаляет их после проверки; потребуется свободное место по объёму копии.
+        </p>
       </div>
 
       <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
@@ -134,6 +151,14 @@ export const RecoveryPage: React.FC = () => {
                     <i className="fa-solid fa-download mr-1"></i>Скачать
                   </button>
                 )}
+                <button
+                  onClick={() => void verifyRestore(entry)}
+                  disabled={Boolean(busyPath)}
+                  title="Временно восстановить выбранные данные и проверить, что операция завершается"
+                  className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  {busyPath === entry.path ? 'Проверка…' : 'Проверить восстановление'}
+                </button>
                 <button
                   onClick={() => void restore(entry)}
                   disabled={Boolean(busyPath)}
