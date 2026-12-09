@@ -278,13 +278,47 @@ async function persistLog(level, message, jobName) {
   return entry;
 }
 
-function notificationMatches(level, message) {
-  const isOperationResult = /^(?:Синхронизация завершена(?:\.| успешно,)|Архивное резервирование завершено\.|Проверка архивного задания завершена без сохранения архива\.|Архив не создан:|Ошибка (?:синхронизации|архивного резервирования):|Синхронизация завершена успешно, но снимок истории не создан:|Резервная копия (?:по SSH|на USB) завершена:|Ошибка резервной копии (?:по SSH|на USB):|Данные восстановлены в |Тестовое восстановление прошло успешно:|Ошибка (?:тестового )?восстановления:|Backend перезапущен (?:во время создания снимка истории|до завершения задания)\.)/.test(message);
+function notificationMatches(level, message, jobName) {
+  const isStandaloneOperationResult = /^(?:Резервная копия (?:по SSH|на USB) завершена:|Ошибка резервной копии (?:по SSH|на USB):|Данные восстановлены в |Тестовое восстановление прошло успешно:|Ошибка (?:тестового )?восстановления:)/.test(message);
+  const isOperationResult = Boolean(jobName) || isStandaloneOperationResult;
   if (!isOperationResult || !['success', 'warning', 'error'].includes(level)) return false;
   const notifyLevel = state.settings.notifyLevel;
   return notifyLevel === 'all' ||
     (notifyLevel === 'warnings_errors' && ['warning', 'error'].includes(level)) ||
     (notifyLevel === 'errors_only' && level === 'error');
+}
+
+function formatOperationNotification(level, message, jobName) {
+  const job = jobName ? state.jobs.find(item => item.name === jobName) : null;
+  const statusLabels = { success: 'Успешно', warning: 'Предупреждение', error: 'Ошибка' };
+  const jobTypes = {
+    sync: 'Синхронизация',
+    history: 'Синхронизация с историей',
+    archive: 'Архивное резервирование',
+  };
+  const operationName = jobName || (
+    message.startsWith('Ошибка тестового восстановления:') || message.startsWith('Тестовое восстановление прошло успешно:')
+      ? 'Проверка пригодности резервной копии'
+      : message.startsWith('Ошибка восстановления:') || message.startsWith('Данные восстановлены в ')
+        ? 'Восстановление данных'
+        : message.startsWith('Резервная копия по SSH') || message.startsWith('Ошибка резервной копии по SSH:')
+          ? 'Резервная копия по SSH'
+          : 'Резервная копия на USB'
+  );
+  const details = [
+    `Имя машины: ${os.hostname()}`,
+    `Задание: ${job?.name || operationName}`,
+    `Состав: ${job?.sourcePath || 'см. запись журнала ниже'}`,
+    `Тип задания: ${job ? jobTypes[job.mode] || job.mode : operationName}`,
+    `Статус из журнала: ${statusLabels[level] || level} (${level})`,
+    '',
+    'Запись журнала:',
+    message,
+  ];
+  return {
+    subject: `${os.hostname()} — ${job?.name || operationName} — ${statusLabels[level] || level}`,
+    text: details.join('\n'),
+  };
 }
 
 async function sendEmailNotification(subject, text) {
@@ -323,8 +357,9 @@ async function sendEmailNotification(subject, text) {
 
 async function addLog(level, message, jobName) {
   await persistLog(level, message, jobName);
-  if (!nodemailer || !notificationMatches(level, message) || !state.settings.notifyEmail || !state.settings.smtpHost) return;
-  void sendEmailNotification(jobName ? `${jobName}: ${level}` : level, message)
+  if (!nodemailer || !notificationMatches(level, message, jobName) || !state.settings.notifyEmail || !state.settings.smtpHost) return;
+  const notification = formatOperationNotification(level, message, jobName);
+  void sendEmailNotification(notification.subject, notification.text)
     .catch(error => {
       const safeMessage = state.settings.smtpPassword
         ? error.message.replaceAll(state.settings.smtpPassword, '[пароль скрыт]')

@@ -47,13 +47,32 @@ function apiRequest(url, options = {}) {
   });
 }
 
+function decodeSmtpMessage(message) {
+  const separator = message.indexOf('\n\n');
+  if (separator === -1) return message;
+  const headers = message.slice(0, separator);
+  const body = message.slice(separator + 2);
+  if (/content-transfer-encoding:\s*base64/i.test(headers)) {
+    return Buffer.from(body.replace(/\s/g, ''), 'base64').toString('utf8');
+  }
+  if (/content-transfer-encoding:\s*quoted-printable/i.test(headers)) {
+    const bytes = body.replace(/=\r?\n/g, '').replace(/=([a-f\d]{2})/gi, (_match, hex) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    return Buffer.from(bytes, 'binary').toString('utf8');
+  }
+  return body;
+}
+
 function startMockSmtp() {
   let messageCount = 0;
+  const messages = [];
   const server = createServer(socket => {
     socket.setEncoding('utf8');
     socket.write('220 mock SMTP ready\r\n');
     let buffered = '';
     let receivingMessage = false;
+    let currentMessage = '';
     socket.on('data', chunk => {
       buffered += chunk;
       let newline;
@@ -64,7 +83,11 @@ function startMockSmtp() {
           if (line === '.') {
             receivingMessage = false;
             messageCount += 1;
+            messages.push(currentMessage);
+            currentMessage = '';
             socket.write('250 message accepted\r\n');
+          } else {
+            currentMessage += `${line}\n`;
           }
           continue;
         }
@@ -86,6 +109,7 @@ function startMockSmtp() {
   return {
     server,
     get messageCount() { return messageCount; },
+    messages,
   };
 }
 
@@ -1919,6 +1943,13 @@ test('SMTP test and backup errors send email without exposing the SMTP password'
     }
     assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'error');
     assert.ok(smtp.messageCount >= 2, 'The failed backup should trigger an email notification.');
+    const errorNotification = decodeSmtpMessage(smtp.messages.at(-1));
+    assert.ok(errorNotification.includes(`Имя машины: ${os.hostname()}`));
+    assert.ok(errorNotification.includes(`Задание: ${job.name}`));
+    assert.ok(errorNotification.includes(`Состав: ${sourcePath}`));
+    assert.ok(errorNotification.includes('Тип задания: Синхронизация'));
+    assert.ok(errorNotification.includes('Статус из журнала: Ошибка (error)'));
+    assert.ok(errorNotification.includes('Ошибка синхронизации:'));
 
     await rm(path.join(dataDir, 'rsync-error'), { force: true });
     const savedSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
@@ -1943,6 +1974,43 @@ test('SMTP test and backup errors send email without exposing the SMTP password'
     }
     assert.equal(state.jobs.find(item => item.id === successJob.id)?.lastStatus, 'success');
     assert.ok(smtp.messageCount >= 3, 'The all-results policy should notify on successful backups.');
+
+    const warningSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+    await apiRequest(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...warningSettings, notifyLevel: 'warnings_errors', deleteExtra: true }),
+    });
+    const warningJobName = 'SMTP warning notice';
+    const warningDestination = path.join(mountPoint, os.hostname(), warningJobName);
+    const warningSource = path.join(dataDir, 'smtp-warning-source');
+    await mkdir(warningSource);
+    await mkdir(warningDestination, { recursive: true });
+    await Promise.all(['old-file.txt', 'keep-a.txt', 'keep-b.txt', 'keep-c.txt'].map(name =>
+      writeFile(path.join(warningDestination, name), 'destination file'),
+    ));
+    const warningJobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: warningJobName, sourcePath: warningSource, enabled: false, schedule: { type: 'manual' },
+      }),
+    });
+    const warningJob = await warningJobResponse.json();
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${warningJob.id}/run`, { method: 'POST' })).status, 202);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      if (state.jobs.find(item => item.id === warningJob.id)?.lastStatus === 'awaitingConfirmation' && smtp.messageCount >= 4) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(state.jobs.find(item => item.id === warningJob.id)?.lastStatus, 'awaitingConfirmation');
+    assert.ok(smtp.messageCount >= 4, 'A warning whose text is not a fixed success/error phrase should trigger an email.');
+    const warningNotification = decodeSmtpMessage(smtp.messages.at(-1));
+    assert.ok(warningNotification.includes(`Задание: ${warningJob.name}`));
+    assert.ok(warningNotification.includes(`Состав: ${warningSource}`));
+    assert.ok(warningNotification.includes('Тип задания: Синхронизация'));
+    assert.ok(warningNotification.includes('Статус из журнала: Предупреждение (warning)'));
+    assert.ok(warningNotification.includes('ожидает подтверждения массового удаления'));
 
     const recoveryDirectory = path.join(mountPoint, os.hostname(), 'SMTP-recovery');
     await mkdir(recoveryDirectory, { recursive: true });
