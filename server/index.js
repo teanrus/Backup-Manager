@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import nodemailer from 'nodemailer';
-import { checkForUpdate, readUpdateStatus, startPackageUpdate } from './updater.js';
+import { checkForUpdate, preparePackageUpdate, readUpdateStatus } from './updater.js';
 
 const dataDir = path.resolve(process.env.BACKUP_MANAGER_DATA_DIR || path.join(os.homedir(), '.backup-manager'));
 const statePath = path.join(dataDir, 'state.json');
@@ -2267,12 +2267,24 @@ async function handleRequest(request, response) {
           error.status = 501;
           throw error;
         }
-        const status = await startPackageUpdate(
+        const preparedUpdate = await preparePackageUpdate(
           update,
           dataDir,
           path.join(serverDirectory, 'install-package-update.sh'),
         );
-        return sendJson(response, 202, status);
+        let updateStarted = false;
+        const startUpdate = () => {
+          if (updateStarted) return;
+          updateStarted = true;
+          setImmediate(() => {
+            void preparedUpdate.start().catch(error => {
+              console.error('Failed to start package update:', error);
+            });
+          });
+        };
+        response.once('finish', startUpdate);
+        response.once('close', startUpdate);
+        return sendJson(response, 202, preparedUpdate.status);
       } finally {
         updateInstallStarting = false;
       }

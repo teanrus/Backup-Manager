@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
   comparePackageVersions,
   fetchReleaseMetadata,
   parseDebMetadata,
   parseReleaseAssetsPage,
+  preparePackageUpdate,
+  readUpdateStatus,
   selectReleaseAsset,
   verifyPackageChecksum,
 } from './updater.js';
@@ -104,4 +109,54 @@ test('downloaded package checksum must match its unique SHA256SUMS entry', () =>
     () => verifyPackageChecksum(packageBytes, `${manifest}${manifest}`, 'backup-manager_3.2.3-7_all.deb'),
     /должна быть ровно одна контрольная сумма/,
   );
+});
+
+test('package update starts only after the prepared response is handed off', async () => {
+  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'backup-manager-update-test-'));
+  const binDirectory = path.join(temporaryDirectory, 'bin');
+  const dataDirectory = path.join(temporaryDirectory, 'data');
+  const packageBytes = Buffer.from('verified package bytes');
+  const assetName = 'backup-manager_3.2.6-1_all.deb';
+  const checksum = createHash('sha256').update(packageBytes).digest('hex');
+  const originalFetch = globalThis.fetch;
+  const originalPath = process.env.PATH;
+  let fetchCount = 0;
+  await mkdir(binDirectory);
+  await mkdir(dataDirectory);
+  await writeFile(path.join(binDirectory, 'dpkg-deb'), '#!/bin/sh\nprintf "Package: backup-manager\\nVersion: 3.2.6-1\\nArchitecture: all\\n"\n');
+  await writeFile(
+    path.join(binDirectory, 'systemd-run'),
+    '#!/bin/sh\nprintf "%s\\n" "$@" > "$SYSTEMD_RUN_LOG"\n',
+  );
+  await chmod(path.join(binDirectory, 'dpkg-deb'), 0o755);
+  await chmod(path.join(binDirectory, 'systemd-run'), 0o755);
+  process.env.PATH = `${binDirectory}${path.delimiter}${originalPath}`;
+  process.env.SYSTEMD_RUN_LOG = path.join(temporaryDirectory, 'systemd-run.log');
+  globalThis.fetch = async () => {
+    fetchCount += 1;
+    return new Response(fetchCount === 1 ? `${checksum}  ${assetName}\n` : packageBytes, { status: 200 });
+  };
+
+  try {
+    const prepared = await preparePackageUpdate({
+      assetName,
+      latestVersion: '3.2.6-1',
+      format: 'deb',
+      installer: 'apt-get',
+    }, dataDirectory, '/usr/share/backup-manager/server/install-package-update.sh');
+
+    assert.equal(fetchCount, 2);
+    assert.equal((await readUpdateStatus(dataDirectory)).status, 'installing');
+    await assert.rejects(readFile(process.env.SYSTEMD_RUN_LOG), { code: 'ENOENT' });
+    await prepared.start();
+    await prepared.start();
+    const systemdArguments = (await readFile(process.env.SYSTEMD_RUN_LOG, 'utf8')).split('\n');
+    assert.ok(systemdArguments.some(argument => argument.endsWith(assetName)));
+    assert.ok(systemdArguments.includes('apt-get'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.env.PATH = originalPath;
+    delete process.env.SYSTEMD_RUN_LOG;
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
 });

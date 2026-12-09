@@ -252,11 +252,11 @@ async function writeUpdateStatus(dataDir, status) {
   await rename(temporaryPath, statusPath);
 }
 
-export async function startPackageUpdate(update, dataDir, updaterScriptPath) {
+export async function preparePackageUpdate(update, dataDir, updaterScriptPath) {
   const packageDirectory = await mkdtemp(path.join(dataDir, 'package-update-'));
   const packagePath = path.join(packageDirectory, update.assetName);
   const downloadUrl = `https://github.com/${repository}/releases/download/${releaseTag}/${encodeURIComponent(update.assetName)}`;
-  let handedOffToSystemd = false;
+  let prepared = false;
   try {
     const checksumUrl = `https://github.com/${repository}/releases/download/${releaseTag}/${checksumManifestName}`;
     const checksumResponse = await fetch(checksumUrl, {
@@ -292,30 +292,51 @@ export async function startPackageUpdate(update, dataDir, updaterScriptPath) {
       startedAt: new Date().toISOString(),
     };
     await writeUpdateStatus(dataDir, status);
-    const result = spawnSync('systemd-run', [
-      `--unit=${unitName}`,
-      '--collect',
-      '--no-block',
-      '--property=Type=oneshot',
-      '--description=Backup Manager package update',
-      '/bin/sh',
-      updaterScriptPath,
-      update.installer,
-      packagePath,
-      path.join(dataDir, 'update-status.json'),
-      update.latestVersion,
-      unitName,
-      packageDirectory,
-    ], { encoding: 'utf8', timeout: 15_000 });
-    if (result.error || result.status !== 0) {
-      const details = result.error?.message || result.stderr.trim() || `код ${result.status}`;
-      const failedStatus = { ...status, status: 'failed', error: `Не удалось запустить службу обновления: ${details}` };
-      await writeUpdateStatus(dataDir, failedStatus);
-      throw new Error(failedStatus.error);
-    }
-    handedOffToSystemd = true;
-    return status;
+    let launchPromise;
+    const preparedUpdate = {
+      status,
+      start: () => {
+        if (launchPromise) return launchPromise;
+        launchPromise = (async () => {
+          let details;
+          try {
+            const result = spawnSync('systemd-run', [
+              `--unit=${unitName}`,
+              '--collect',
+              '--no-block',
+              '--property=Type=oneshot',
+              '--description=Backup Manager package update',
+              '/bin/sh',
+              updaterScriptPath,
+              update.installer,
+              packagePath,
+              path.join(dataDir, 'update-status.json'),
+              update.latestVersion,
+              unitName,
+              packageDirectory,
+            ], { encoding: 'utf8', timeout: 15_000 });
+            if (!result.error && result.status === 0) return;
+            details = result.error?.message || result.stderr.trim() || `код ${result.status}`;
+          } catch (error) {
+            details = error.message;
+          }
+          const failedStatus = {
+            ...status,
+            status: 'failed',
+            error: `Не удалось запустить службу обновления: ${details}`,
+          };
+          try {
+            await writeUpdateStatus(dataDir, failedStatus);
+          } finally {
+            await rm(packageDirectory, { recursive: true, force: true });
+          }
+        })();
+        return launchPromise;
+      },
+    };
+    prepared = true;
+    return preparedUpdate;
   } finally {
-    if (!handedOffToSystemd) await rm(packageDirectory, { recursive: true, force: true });
+    if (!prepared) await rm(packageDirectory, { recursive: true, force: true });
   }
 }
