@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, LocalDirectory } from './api';
-import { BackupJob, BackupMode, ScheduleConfig } from './types';
+import { BackupJob, BackupMode, NewBackupJob, ScheduleConfig } from './types';
 import { DeletionApprovalPanel } from './DeletionApprovalPanel';
 
 interface JobsPageProps {
@@ -11,7 +11,7 @@ interface JobsPageProps {
   onStopJob: (id: string) => void;
   onConfirmDeletion: (id: string, token: string) => void;
   onCancelDeletion: (id: string, token: string) => void;
-  onAddJob: (job: Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>) => void;
+  onAddJob: (job: NewBackupJob) => void;
   onUpdateJob: (id: string, job: Pick<BackupJob, 'name' | 'sourcePath' | 'schedule' | 'mode' | 'historyRetention' | 'archiveRetention'>) => void;
   onDeleteJob: (id: string) => void;
   canRunBackups: boolean;
@@ -46,6 +46,12 @@ const historyStatusLabels: Record<NonNullable<BackupJob['historyStatus']>, strin
   cancelled: 'остановлен',
   'not-run': 'не запускался',
 };
+const verificationStatusLabels: Record<BackupJob['verificationStatus'], string> = {
+  running: 'выполняется',
+  success: 'пройдена',
+  error: 'ошибка',
+  'not-run': 'не выполнялась',
+};
 
 export const JobsPage: React.FC<JobsPageProps> = ({
   jobs, onToggleJob, onRunJob, onDryRunJob, onStopJob, onConfirmDeletion, onCancelDeletion,
@@ -59,7 +65,7 @@ export const JobsPage: React.FC<JobsPageProps> = ({
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState('');
   const [pickerRefresh, setPickerRefresh] = useState(0);
-  const [newJob, setNewJob] = useState<Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>>({
+  const [newJob, setNewJob] = useState<NewBackupJob>({
     name: '',
     sourcePath: '',
     mode: 'sync',
@@ -323,6 +329,12 @@ export const JobsPage: React.FC<JobsPageProps> = ({
                       Синхронизация: {syncStatusLabels[job.syncStatus]}; снимок истории: {historyStatusLabels[job.historyStatus]}.
                     </p>
                   )}
+                  <p className={`mt-1 text-xs ${
+                    job.verificationStatus === 'success' ? 'text-green-700' :
+                    job.verificationStatus === 'error' ? 'text-red-700' : 'text-slate-500'
+                  }`}>
+                    Проверка целостности: {verificationStatusLabels[job.verificationStatus]}.
+                  </p>
                   <div className="flex items-center gap-4 mt-2">
                     <span className="text-xs text-blue-700">{modeLabels[job.mode || 'sync']}</span>
                     <span className="text-xs text-slate-400">

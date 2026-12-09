@@ -19,6 +19,7 @@ export interface BackupJob {
   enabled: boolean;
   lastRun: string | null;
   lastStatus: 'success' | 'partial' | 'error' | 'running' | 'awaitingConfirmation' | 'cancelled' | 'never';
+  verificationStatus: 'not-run' | 'running' | 'success' | 'error';
   syncStatus?: 'running' | 'success' | 'error' | 'cancelled' | 'not-run';
   historyStatus?: 'running' | 'success' | 'skipped' | 'error' | 'cancelled' | 'not-run';
   schedule: ScheduleConfig;
@@ -28,6 +29,11 @@ export interface BackupJob {
   progressMessage?: string;
   pendingDeletionApproval?: PendingDeletionApproval;
 }
+
+export type NewBackupJob = Omit<
+  BackupJob,
+  'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount' | 'verificationStatus'
+>;
 
 export interface PendingDeletionApproval {
   token: string;

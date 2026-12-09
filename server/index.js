@@ -110,6 +110,13 @@ async function loadState() {
       smbConfig: { ...defaults.smbConfig, ...saved.smbConfig },
       settings: { ...defaults.settings, ...saved.settings },
     };
+    const verificationStatuses = ['not-run', 'running', 'success', 'error'];
+    for (const job of loadedState.jobs) {
+      if (!verificationStatuses.includes(job.verificationStatus)) {
+        job.verificationStatus = 'not-run';
+        stateNeedsMigration = true;
+      }
+    }
     const legacyArchiveEnabled = saved.settings?.createArchive === true;
     const legacyArchiveRetention = Number.isInteger(saved.settings?.archiveRetention) &&
       saved.settings.archiveRetention >= 1 && saved.settings.archiveRetention <= 100
@@ -138,6 +145,7 @@ async function loadState() {
             filesCount: 0,
             lastRun: null,
             lastStatus: 'never',
+            verificationStatus: 'not-run',
           });
         }
       }
@@ -156,6 +164,10 @@ const apiToken = apiTokenPath ? (await readFile(apiTokenPath, 'utf8')).trim() : 
 if (apiTokenPath && !apiToken) throw new Error(`API token file is empty: ${apiTokenPath}`);
 const interruptedJobs = state.jobs.filter(job => job.lastStatus === 'running');
 for (const job of interruptedJobs) {
+  if (job.verificationStatus === 'running') {
+    job.verificationStatus = 'error';
+    stateNeedsMigration = true;
+  }
   if (job.mode === 'history' && job.syncStatus === 'success') {
     job.lastStatus = 'partial';
     job.historyStatus = 'error';
@@ -445,6 +457,28 @@ async function runRsync(args, { jobId, onStdout, onStderr, source, destination, 
     diagnosticError.retryable = isRetryableRsyncError(error);
     diagnosticError.problemPaths = problemPaths;
     throw diagnosticError;
+  }
+}
+
+async function verifyRsyncCopy(args, { jobId, source, destination }) {
+  const options = args.slice(0, -2).filter(argument =>
+    !['--info=progress2', '--stats', '-v'].includes(argument));
+  const verificationArgs = [
+    ...options,
+    '--checksum',
+    '--dry-run',
+    '--itemize-changes',
+    '--out-format=%i %n%L',
+    ...args.slice(-2),
+  ];
+  const output = await runRsync(verificationArgs, { jobId, source, destination });
+  const differences = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (differences.length > 0) {
+    const sample = differences.slice(0, 5).join(', ');
+    const remainder = differences.length > 5 ? ` и ещё ${differences.length - 5}` : '';
+    throw new Error(
+      `Проверка целостности не пройдена: rsync обнаружил ${differences.length} различий. ${sample}${remainder}`,
+    );
   }
 }
 
@@ -868,6 +902,7 @@ async function runBackup(jobId, dryRun = false, manual = true, approvalPlan = nu
     if (!sourceStats.isDirectory()) throw new Error(`Источник не является каталогом: ${sourcePath}`);
     assertSeparatePaths(sourcePath, path.resolve(state.smbConfig.mountPoint));
     job.lastStatus = 'running';
+    if (!dryRun) job.verificationStatus = 'not-run';
     if (job.mode === 'history' && !dryRun) {
       job.syncStatus = 'running';
       job.historyStatus = 'not-run';
@@ -901,14 +936,16 @@ function getTarChangedFiles(error) {
   return changedFiles.length > 0 ? changedFiles : null;
 }
 
-async function createArchive(destination, archiveDirectory, archivePrefix, retention, jobId) {
+async function createArchive(destination, archiveDirectory, archivePrefix, retention, jobId, onVerify) {
   await mkdir(archiveDirectory, { recursive: true });
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const archivePath = path.join(archiveDirectory, `${archivePrefix}-${timestamp}.tar.gz`);
   const temporaryArchivePath = `${archivePath}.${randomUUID()}.tmp`;
   try {
     await runCommand('tar', ['-czf', temporaryArchivePath, '-C', destination, '.'], { jobId });
+    await onVerify?.();
     await runCommand('tar', ['-tzf', temporaryArchivePath], { jobId });
+    await runCommand('tar', ['--compare', '--file', temporaryArchivePath, '-C', destination], { jobId });
     await rename(temporaryArchivePath, archivePath);
   } catch (error) {
     try {
@@ -932,11 +969,11 @@ async function createArchive(destination, archiveDirectory, archivePrefix, reten
   return { skipped: false };
 }
 
-async function createArchiveWithRetry(destination, archiveDirectory, archivePrefix, retention, jobId, jobName) {
+async function createArchiveWithRetry(destination, archiveDirectory, archivePrefix, retention, jobId, jobName, onVerify) {
   const maxAttempts = 3;
   let result;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    result = await createArchive(destination, archiveDirectory, archivePrefix, retention, jobId);
+    result = await createArchive(destination, archiveDirectory, archivePrefix, retention, jobId, onVerify);
     if (!result.skipped || attempt === maxAttempts) return result;
     await addLog(
       'warning',
@@ -1072,7 +1109,13 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         job.archiveRetention || 1,
         jobId,
         job.name,
+        async () => {
+          job.verificationStatus = 'running';
+          job.progressMessage = 'Проверка целостности архива…';
+          await saveState();
+        },
       );
+      job.verificationStatus = archiveResult.skipped ? 'error' : 'success';
       job.lastStatus = archiveResult.skipped ? 'error' : 'success';
       job.lastRun = new Date().toLocaleString('ru-RU', { hour12: false });
       await saveState();
@@ -1083,7 +1126,7 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
           : '';
         await addLog('warning', `Архив не создан: файлы менялись во время архивирования. Предыдущие архивы сохранены.${filesMessage}`, job.name);
       } else {
-        await addLog('success', 'Архивное резервирование завершено.', job.name);
+        await addLog('success', 'Архивное резервирование завершено. Проверка целостности пройдена.', job.name);
       }
       return;
     }
@@ -1251,6 +1294,18 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
     }
 
     if (cancelledJobs.has(jobId)) throw new Error('Задание остановлено.');
+    job.progress = null;
+    job.progressMessage = 'Проверка целостности копии…';
+    job.verificationStatus = 'running';
+    await saveState();
+    await verifyRsyncCopy(buildRsyncArgs(false), {
+      jobId,
+      source: sourcePath,
+      destination,
+    });
+    job.verificationStatus = 'success';
+    await saveState();
+
     if (job.mode === 'history') {
       job.syncStatus = 'success';
       job.historyStatus = 'running';
@@ -1288,12 +1343,19 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
           job.historyRetention || 10,
           jobId,
           job.name,
+          async () => {
+            job.verificationStatus = 'running';
+            job.progressMessage = 'Проверка целостности снимка истории…';
+            await saveState();
+          },
         );
         historySnapshotSkipped = snapshotResult.skipped;
         historyChangedFiles = snapshotResult.changedFiles || [];
+        job.verificationStatus = historySnapshotSkipped ? 'error' : 'success';
         job.historyStatus = historySnapshotSkipped ? 'skipped' : 'success';
       } catch (error) {
         if (cancelledJobs.has(jobId)) throw error;
+        if (job.verificationStatus === 'running') job.verificationStatus = 'error';
         job.syncStatus = 'success';
         job.historyStatus = 'error';
         job.lastStatus = 'partial';
@@ -1317,12 +1379,17 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         : '';
       await addLog('warning', `Синхронизация завершена, но снимок истории не создан: файлы менялись во время архивирования. Предыдущие снимки сохранены.${filesMessage}${stats ? ` ${stats}` : ''}`, job.name);
     } else {
-      await addLog('success', `Синхронизация завершена.${job.mode === 'history' ? ' Снимок истории создан.' : ''}${stats ? ` ${stats}` : ''}`, job.name);
+      await addLog(
+        'success',
+        `Синхронизация завершена. Проверка целостности пройдена.${job.mode === 'history' ? ' Снимок истории создан и проверен.' : ''}${stats ? ` ${stats}` : ''}`,
+        job.name,
+      );
     }
   } catch (error) {
     cancelled = cancelledJobs.has(jobId);
     if (cancelled) {
       job.lastStatus = 'cancelled';
+      if (job.verificationStatus === 'running') job.verificationStatus = 'not-run';
       if (job.mode === 'history' && !dryRun) {
         if (job.syncStatus === 'success') {
           job.historyStatus = 'cancelled';
@@ -1334,6 +1401,7 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
       await addLog('warning', 'Задание остановлено пользователем.', job.name);
     } else {
       job.lastStatus = dryRun ? previousStatus : 'error';
+      if (!dryRun && job.verificationStatus === 'running') job.verificationStatus = 'error';
       if (job.mode === 'history' && !dryRun && job.syncStatus !== 'success') {
         job.syncStatus = 'error';
         job.historyStatus = 'not-run';
@@ -1828,6 +1896,7 @@ async function handleRequest(request, response) {
         filesCount: 0,
         lastRun: null,
         lastStatus: 'never',
+        verificationStatus: 'not-run',
       };
       if (mode === 'history') job.historyRetention = validateRetention(body.historyRetention, 'снимков истории');
       if (mode === 'archive') job.archiveRetention = validateRetention(body.archiveRetention, 'архивов', 1);
@@ -2158,16 +2227,18 @@ async function handleRequest(request, response) {
               `${ssh.username}@${ssh.host}`, remoteCommand,
             ]);
             const sshTransport = `sshpass -f ${shellEscape(passwordFile)} ssh -p ${ssh.port} -o BatchMode=no -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15`;
+            const copies = [];
             for (const source of sourceResult.directories) {
               const target = path.posix.join(destinationRoot, path.basename(source));
-              await runCommand('rsync', [
+              const args = [
                 '-aHAX', '--numeric-ids', '--info=progress2',
                 ...directCopyExcludeArgs,
                 ...state.settings.excludePatterns.map(pattern => `--exclude=${pattern}`),
                 '--no-specials', '--no-devices',
                 '-e', sshTransport,
                 `${source}${path.sep}`, `${ssh.username}@${ssh.host}:${target}/`,
-              ], {
+              ];
+              await runCommand('rsync', args, {
                 onStderr(chunk) {
                   const matches = [...String(chunk).matchAll(/(\d{1,3})%/g)];
                   if (matches.length) {
@@ -2180,13 +2251,26 @@ async function handleRequest(request, response) {
                   }
                 },
               });
+              copies.push({
+                args,
+                source,
+                destination: `${ssh.username}@${ssh.host}:${target}/`,
+              });
+            }
+            directCopyStatuses.set(operationId, {
+              ...directCopyStatuses.get(operationId),
+              progress: 0,
+              message: 'Проверка целостности по SSH…',
+            });
+            for (const copy of copies) {
+              await verifyRsyncCopy(copy.args, copy);
             }
           });
           directCopyStatuses.set(operationId, {
             ...directCopyStatuses.get(operationId),
             status: 'success',
             progress: 100,
-            message: 'Копирование завершено.',
+            message: 'Копирование завершено. Целостность проверена.',
           });
           await addLog('success', `Резервная копия по SSH завершена: ${destinationRoot}`);
         } catch (error) {
@@ -2232,19 +2316,21 @@ async function handleRequest(request, response) {
       void (async () => {
         try {
           let completedSources = 0;
+          const copies = [];
           const filesystem = (device.filesystem || '').toLowerCase();
           const metadataArgs = usbFilesystemsWithPosixMetadata.has(filesystem)
             ? ['-aHAX', '--no-owner', '--no-group']
             : ['-rt'];
           for (const source of sourceResult.directories) {
             const target = path.join(destinationRoot, path.basename(source));
-            await runCommand('rsync', [
+            const args = [
               ...metadataArgs, '--no-links', '--info=progress2',
               ...directCopyExcludeArgs,
               ...state.settings.excludePatterns.map(pattern => `--exclude=${pattern}`),
               '--no-specials', '--no-devices',
               `${source}${path.sep}`, `${target}${path.sep}`,
-            ], {
+            ];
+            await runCommand('rsync', args, {
               onStderr(chunk) {
                 const matches = [...String(chunk).matchAll(/(\d{1,3})%/g)];
                 if (matches.length) {
@@ -2258,13 +2344,22 @@ async function handleRequest(request, response) {
                 }
               },
             });
+            copies.push({ args, source, destination: target });
             completedSources += 1;
+          }
+          directCopyStatuses.set(operationId, {
+            ...directCopyStatuses.get(operationId),
+            progress: 0,
+            message: 'Проверка целостности на USB…',
+          });
+          for (const copy of copies) {
+            await verifyRsyncCopy(copy.args, copy);
           }
           directCopyStatuses.set(operationId, {
             ...directCopyStatuses.get(operationId),
             status: 'success',
             progress: 100,
-            message: 'Копирование завершено.',
+            message: 'Копирование завершено. Целостность проверена.',
           });
           await addLog('success', `Резервная копия на USB завершена: ${destinationRoot}`);
         } catch (error) {

@@ -108,16 +108,24 @@ if [ -f "$RSYNC_ERROR_FLAG" ]; then
   exit 23
 fi
 restore=0
+verification=0
 previous=''
 source_arg=''
 for arg in "$@"; do
-  if [ "$arg" = "--itemize-changes" ]; then
+  if [ "$arg" = "--checksum" ]; then verification=1; fi
+done
+for arg in "$@"; do
+  if [ "$arg" = "--itemize-changes" ] && [ "$verification" -eq 0 ]; then
     if [ -f "$RSYNC_CHANGED_DELETION_FLAG" ]; then printf "*deleting changed-file.txt\\n"; else printf "*deleting old-file.txt\\n"; fi
   fi
   if [ "$arg" = "--no-links" ]; then restore=1; fi
   source_arg=$previous
   previous=$arg
 done
+if [ "$verification" -eq 1 ]; then
+  if [ -f "$RSYNC_VERIFY_MISMATCH_FLAG" ]; then printf '>f+++++++++ payload.txt\\n'; fi
+  exit 0
+fi
 if [ "$restore" -eq 1 ]; then
   if [ -d "$source_arg" ]; then cp -a "$source_arg/." "$previous"; else cp -a "$source_arg" "$previous"; fi
 fi
@@ -128,7 +136,7 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
   );
   await writeFile(
     path.join(mockBinDir, 'tar'),
-    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TAR_ARGS_LOG"\nif [ "$1" = "-tzf" ]; then\n  if [ -f "$TAR_VERIFY_ERROR_FLAG" ]; then printf \'tar: This does not look like a tar archive\\n\' >&2; exit 2; fi\n  exit 0\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-czf" ]; then\n    shift\n    : > "$1"\n    if [ -f "$TAR_CHANGED_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./removed.txt: file removed before we read it\\ntar: Exiting with failure status due to previous errors\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_OTHER_ERROR_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./missing.txt: No such file or directory\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_DISK_FULL_FLAG" ]; then printf \'tar: .: Cannot write: No space left on device\\n\' >&2; exit 2; fi\n    exit 0\n  fi\n  shift\ndone\nexit 0\n',
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TAR_ARGS_LOG"\nif [ "$1" = "-tzf" ]; then\n  if [ -f "$TAR_VERIFY_ERROR_FLAG" ]; then printf \'tar: This does not look like a tar archive\\n\' >&2; exit 2; fi\n  exit 0\nfi\nif [ "$1" = "--compare" ]; then\n  if [ -f "$TAR_COMPARE_ERROR_FLAG" ]; then printf \'tar: ./payload.txt: Contents differ\\n\' >&2; exit 1; fi\n  exit 0\nfi\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-czf" ]; then\n    shift\n    : > "$1"\n    if [ -f "$TAR_CHANGED_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./removed.txt: file removed before we read it\\ntar: Exiting with failure status due to previous errors\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_OTHER_ERROR_FLAG" ]; then printf \'tar: ./active.txt: file changed as we read it\\ntar: ./missing.txt: No such file or directory\\n\' >&2; exit 1; fi\n    if [ -f "$TAR_DISK_FULL_FLAG" ]; then printf \'tar: .: Cannot write: No space left on device\\n\' >&2; exit 2; fi\n    exit 0\n  fi\n  shift\ndone\nexit 0\n',
     { mode: 0o755 },
   );
   await chmod(mockBinDir, 0o755);
@@ -152,6 +160,7 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
       RSYNC_WAIT_FLAG: path.join(dataDir, 'rsync-wait'),
       TAR_CHANGED_FLAG: path.join(dataDir, 'tar-changed'),
       TAR_VERIFY_ERROR_FLAG: path.join(dataDir, 'tar-verify-error'),
+      TAR_COMPARE_ERROR_FLAG: path.join(dataDir, 'tar-compare-error'),
       TAR_OTHER_ERROR_FLAG: path.join(dataDir, 'tar-other-error'),
       TAR_DISK_FULL_FLAG: path.join(dataDir, 'tar-disk-full'),
       TAR_ARGS_LOG: path.join(dataDir, 'tar-args.txt'),
@@ -160,6 +169,7 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\n"
       RSYNC_INVOCATIONS_LOG: path.join(dataDir, 'rsync-invocations.txt'),
       RSYNC_TRANSIENT_FLAG: path.join(dataDir, 'rsync-transient'),
       RSYNC_TRANSIENT_DONE_FLAG: path.join(dataDir, 'rsync-transient-done'),
+      RSYNC_VERIFY_MISMATCH_FLAG: path.join(dataDir, 'rsync-verify-mismatch'),
       RSYNC_ERROR_PATH: '/mock/destination/папка с ошибкой',
       MOCK_STALE_MOUNTPOINT: staleMountPoint,
       MOCK_SMB_MOUNTPOINT: mockSmbMountPoint,
@@ -569,10 +579,10 @@ test('direct-copy size and SSH/USB transfers apply configured exclusion masks', 
         await new Promise(resolve => setTimeout(resolve, 20));
         status = await (await apiRequest(`${baseUrl}/api/direct-copy/status?id=${started.id}`)).json();
       }
-      assert.equal(status.status, 'success');
+      assert.equal(status.status, 'success', status.message);
       const rsyncArgs = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
       assert.ok(rsyncArgs.includes('--exclude=custom-copy-ignore-*'));
-      assert.equal((await readFile(path.join(dataDir, 'rsync-invocations.txt'), 'utf8')).trim().split('\n').length, 1);
+      assert.equal((await readFile(path.join(dataDir, 'rsync-invocations.txt'), 'utf8')).trim().split('\n').length, 2);
     }
   } finally {
     await apiRequest(`${baseUrl}/api/settings`, {
@@ -614,7 +624,7 @@ test('USB copy uses portable options for exFAT and skips metadata and symlinks',
     await new Promise(resolve => setTimeout(resolve, 20));
     status = await (await apiRequest(`${baseUrl}/api/direct-copy/status?id=${started.id}`)).json();
   }
-  assert.equal(status.status, 'success');
+  assert.equal(status.status, 'success', status.message);
   const rsyncArgs = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
   assert.ok(rsyncArgs.includes('-rt'));
   assert.ok(!rsyncArgs.includes('-aHAX'));
@@ -672,6 +682,8 @@ test('backup treats a directory on the root filesystem as an unmounted mountpoin
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal(finalStatus, 'success');
+  const completedJob = (await (await apiRequest(`${baseUrl}/api/state`)).json()).jobs.find(item => item.id === job.id);
+  assert.equal(completedJob.verificationStatus, 'success');
 
   const mountArgs = (await readFile(path.join(dataDir, 'mount-cifs-args.txt'), 'utf8')).trim().split('\n');
   assert.ok(mountArgs.some(argument => argument.includes('iocharset=utf8,file_mode=0700,dir_mode=0700,_netdev')));
@@ -707,6 +719,60 @@ test('backup treats a directory on the root filesystem as an unmounted mountpoin
     assert.ok(rsyncArgs.includes(pattern), `Missing temporary-file exclusion: ${pattern}`);
   }
   assert.equal(rsyncArgs.at(-1), `${path.join(dataDir, 'mount', os.hostname(), 'Mountpoint check')}${path.sep}`);
+});
+
+test('backup verifies copied file contents and marks checksum mismatches as errors', async () => {
+  const sourcePath = path.join(dataDir, 'integrity-source');
+  const mountPoint = path.join(dataDir, 'integrity-mount');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'payload.txt'), 'backup payload');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint,
+    }),
+  });
+  const jobResponse = await apiRequest(`${baseUrl}/api/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Integrity check', sourcePath, enabled: false, schedule: { type: 'manual' },
+    }),
+  });
+  const job = await jobResponse.json();
+  assert.equal(job.verificationStatus, 'not-run');
+
+  assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+  let state;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    const completed = state.jobs.find(item => item.id === job.id);
+    if (completed?.lastStatus === 'success' && completed.verificationStatus === 'success') break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(state.jobs.find(item => item.id === job.id)?.verificationStatus, 'success');
+  assert.ok(state.logs.some(log =>
+    log.level === 'success' && log.jobName === job.name && log.message.includes('Проверка целостности пройдена')));
+
+  await writeFile(path.join(dataDir, 'rsync-verify-mismatch'), '');
+  try {
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      const completed = state.jobs.find(item => item.id === job.id);
+      if (completed?.lastStatus === 'error' && completed.verificationStatus === 'error') break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'error');
+    assert.equal(state.jobs.find(item => item.id === job.id)?.verificationStatus, 'error');
+    assert.ok(state.logs.some(log =>
+      log.level === 'error' && log.jobName === job.name &&
+      log.message.includes('Проверка целостности не пройдена') && log.message.includes('payload.txt')));
+  } finally {
+    await rm(path.join(dataDir, 'rsync-verify-mismatch'), { force: true });
+  }
 });
 
 test('backup stops before rsync when the SMB UTF-8 filesystem probe fails', async () => {
@@ -1161,10 +1227,14 @@ test('archive jobs create archives independently and keep the configured newest 
     assert.ok(completed, `Archive run ${run} did not complete successfully.`);
   }
   await assert.rejects(readFile(path.join(dataDir, 'rsync-args.txt')), { code: 'ENOENT' });
+  const archiveJob = (await (await apiRequest(`${baseUrl}/api/state`)).json()).jobs.find(item => item.id === job.id);
+  assert.equal(archiveJob.verificationStatus, 'success');
   const archiveDirectory = path.join(mountPoint, os.hostname(), 'archives', `${job.name}-${job.id.slice(0, 8)}`);
   const archives = (await readdir(archiveDirectory)).filter(name => name.endsWith('.tar.gz'));
   assert.equal(archives.length, 1);
-  assert.ok((await readFile(path.join(dataDir, 'tar-args.txt'), 'utf8')).includes('-tzf'));
+  const tarArgs = await readFile(path.join(dataDir, 'tar-args.txt'), 'utf8');
+  assert.ok(tarArgs.includes('-tzf'));
+  assert.ok(tarArgs.includes('--compare'));
   const previousArchive = archives[0];
   await writeFile(path.join(dataDir, 'tar-changed'), '');
   try {
@@ -1267,6 +1337,7 @@ test('archive verification failure preserves prior archives and removes only its
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'error');
+    assert.equal(state.jobs.find(item => item.id === job.id)?.verificationStatus, 'error');
     const errorLog = state.logs.find(log => log.level === 'error' && log.jobName === job.name);
     assert.match(errorLog.message, /tar завершился с кодом 2/);
     assert.ok((await readFile(path.join(dataDir, 'tar-args.txt'), 'utf8')).includes('-tzf'));
@@ -1275,6 +1346,25 @@ test('archive verification failure preserves prior archives and removes only its
     assert.ok(!remaining.some(name => name.endsWith('.tmp')));
   } finally {
     await rm(path.join(dataDir, 'tar-verify-error'), { force: true });
+  }
+
+  await writeFile(path.join(dataDir, 'tar-compare-error'), '');
+  try {
+    assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      if (state.jobs.find(item => item.id === job.id)?.lastStatus === 'error') break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(state.jobs.find(item => item.id === job.id)?.verificationStatus, 'error');
+    const compareError = state.logs.find(log => log.level === 'error' && log.jobName === job.name);
+    assert.match(compareError.message, /tar завершился с кодом 1/);
+    assert.ok((await readFile(path.join(dataDir, 'tar-args.txt'), 'utf8')).includes('--compare'));
+    const remaining = await readdir(archiveDirectory);
+    assert.deepEqual(remaining.filter(name => name.endsWith('.tar.gz')), [previousArchive]);
+    assert.ok(!remaining.some(name => name.endsWith('.tmp')));
+  } finally {
+    await rm(path.join(dataDir, 'tar-compare-error'), { force: true });
   }
 });
 
@@ -1320,16 +1410,17 @@ test('history jobs preserve sync output and retain only the configured newest sn
     }
     assert.equal((await apiRequest(`${baseUrl}/api/jobs/${job.id}/run`, { method: 'POST' })).status, 202);
     let completed = false;
+    let latestState;
     for (let attempt = 0; attempt < 50; attempt += 1) {
-      const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
-      const snapshots = state.logs.filter(log => log.jobName === job.name && log.message.includes('Снимок истории создан.'));
+      latestState = await (await apiRequest(`${baseUrl}/api/state`)).json();
+      const snapshots = latestState.logs.filter(log => log.jobName === job.name && log.message.includes('Снимок истории создан'));
       if (snapshots.length >= run) {
-        completed = state.jobs.find(item => item.id === job.id)?.lastStatus === 'success';
+        completed = latestState.jobs.find(item => item.id === job.id)?.lastStatus === 'success';
         break;
       }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.ok(completed, `History run ${run} did not complete successfully.`);
+    assert.ok(completed, `History run ${run} did not complete successfully: ${JSON.stringify(latestState.logs.filter(log => log.jobName === job.name))}`);
   }
 
   const destination = path.join(mountPoint, os.hostname(), job.name);
@@ -1407,7 +1498,7 @@ test('rsync retries transient SMB network failures and logs each attempt context
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'success');
-    assert.equal((await readFile(path.join(dataDir, 'rsync-invocations.txt'), 'utf8')).trim().split('\n').length, 2);
+    assert.equal((await readFile(path.join(dataDir, 'rsync-invocations.txt'), 'utf8')).trim().split('\n').length, 3);
     const retryLog = state.logs.find(log => log.level === 'warning' && log.jobName === job.name);
     assert.match(retryLog.message, /Попытка rsync: 1\/2/);
     assert.match(retryLog.message, /Источник: .*rsync-retry-source/);

@@ -1,4 +1,4 @@
-import { BackupJob, LogEntry, SMBConfig } from './types';
+import { BackupJob, LogEntry, NewBackupJob, SMBConfig } from './types';
 
 export interface BackupSettings {
   compression: boolean;
@@ -193,7 +193,7 @@ export const api = {
     }),
   getDirectCopyStatus: (id: string) =>
     request<DirectCopyStatus>(`/api/direct-copy/status?id=${encodeURIComponent(id)}`),
-  addJob: (job: Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>) =>
+  addJob: (job: NewBackupJob) =>
     request<BackupJob>('/api/jobs', { method: 'POST', body: JSON.stringify(job) }),
   updateJob: (id: string, changes: Partial<Pick<BackupJob, 'enabled' | 'schedule' | 'name' | 'sourcePath' | 'mode' | 'historyRetention' | 'archiveRetention'>>) =>
     request<BackupJob>(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),

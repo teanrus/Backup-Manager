@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { Page, BackupJob, SMBConfig } from './types';
+import { Page, BackupJob, NewBackupJob, SMBConfig } from './types';
 import { Sidebar } from './Sidebar';
 import { Dashboard } from './Dashboard';
 import { JobsPage } from './JobsPage';
@@ -87,7 +87,7 @@ function App() {
     if (job) void perform(() => api.updateJob(id, { enabled: !job.enabled }));
   }, [appState.jobs, perform]);
 
-  const handleAddJob = useCallback((job: Omit<BackupJob, 'id' | 'lastRun' | 'lastStatus' | 'size' | 'filesCount'>) => {
+  const handleAddJob = useCallback((job: NewBackupJob) => {
     void perform(() => api.addJob(job));
   }, [perform]);
 
