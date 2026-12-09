@@ -345,6 +345,12 @@ test('API persists application data and protects SMB credentials', async () => {
 
   const stateResponse = await apiRequest(`${baseUrl}/api/state`);
   const state = await stateResponse.json();
+  assert.equal(typeof state.settings.smtpAvailable, 'boolean');
+  if (!state.settings.smtpAvailable) {
+    assert.match(state.settings.smtpUnavailableReason, /SMTP-уведомления отключены/);
+    const testEmailResponse = await apiRequest(`${baseUrl}/api/settings/test-email`, { method: 'POST' });
+    assert.equal(testEmailResponse.status, 501);
+  }
   assert.ok(state.settings.excludePatterns.includes('*.desktop'));
   assert.equal(state.jobs.length, 3);
   assert.equal(state.jobs.find(item => item.id === 'legacy-sync')?.mode, 'sync');
@@ -1843,14 +1849,19 @@ test('backup preserves rsync stderr diagnostics when verbose stdout is large', a
   assert.ok(commandArgs.includes(`${path.join(mountPoint, os.hostname(), job.name)}${path.sep}`));
 });
 
-test('SMTP test and backup errors send email without exposing the SMTP password', async () => {
+test('SMTP test and backup errors send email without exposing the SMTP password', async t => {
+  const initialSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+  if (!initialSettings.smtpAvailable) {
+    t.skip(initialSettings.smtpUnavailableReason);
+    return;
+  }
+
   const smtp = startMockSmtp();
   await new Promise(resolve => smtp.server.listen(0, '127.0.0.1', resolve));
   const address = smtp.server.address();
   if (!address || typeof address === 'string') throw new Error('Could not allocate a mock SMTP port.');
-  const settings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
   const updateSettings = {
-    ...settings,
+    ...initialSettings,
     notifyEmail: 'admin@example.org',
     notifyLevel: 'all',
     smtpHost: '127.0.0.1',

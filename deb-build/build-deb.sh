@@ -27,6 +27,7 @@ OUTPUT_DIR="$PROJECT_DIR/dist/packages"
 OUTPUT_FILE="$OUTPUT_DIR/${PACKAGE_NAME}_${VERSION}_all.deb"
 
 npm ci
+npm ci --omit=dev --prefix "$PROJECT_DIR/server"
 VITE_APP_VERSION="$VERSION" npm run build
 
 mkdir -p \
@@ -45,8 +46,11 @@ mkdir -p \
 cp -a "$PROJECT_DIR/dist/." "$PACKAGE_ROOT/usr/share/backup-manager/web/"
 install -m 644 "$PROJECT_DIR/server/index.js" "$PACKAGE_ROOT/usr/share/backup-manager/server/index.js"
 install -m 644 "$PROJECT_DIR/server/updater.js" "$PACKAGE_ROOT/usr/share/backup-manager/server/updater.js"
+install -m 644 "$PROJECT_DIR/server/smtp.js" "$PACKAGE_ROOT/usr/share/backup-manager/server/smtp.js"
 install -m 644 "$PROJECT_DIR/server/install-package-update.sh" "$PACKAGE_ROOT/usr/share/backup-manager/server/install-package-update.sh"
 install -m 644 "$PROJECT_DIR/server/package.json" "$PACKAGE_ROOT/usr/share/backup-manager/server/package.json"
+install -m 644 "$PROJECT_DIR/server/package-lock.json" "$PACKAGE_ROOT/usr/share/backup-manager/server/package-lock.json"
+cp -a "$PROJECT_DIR/server/node_modules" "$PACKAGE_ROOT/usr/share/backup-manager/server/node_modules"
 install -m 644 "$SCRIPT_DIR/../rpm-build/SOURCES/backup-manager.desktop" "$PACKAGE_ROOT/usr/share/applications/backup-manager.desktop"
 install -m 644 "$PROJECT_DIR/assets/backup-manager.svg" "$PACKAGE_ROOT/usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg"
 install -m 644 "$PROJECT_DIR/LICENSE" "$PACKAGE_ROOT/usr/share/doc/$PACKAGE_NAME/copyright"

@@ -19,6 +19,8 @@ export interface BackupSettings {
   smtpUsername: string;
   smtpPassword: string;
   smtpPasswordConfigured?: boolean;
+  smtpAvailable?: boolean;
+  smtpUnavailableReason?: string;
   logRetention: number;
   parallelJobs: number;
 }

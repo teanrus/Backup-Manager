@@ -56,6 +56,7 @@ echo ""
 # ==========================================
 echo "[2/7] Установка npm зависимостей..."
 npm ci
+npm ci --omit=dev --prefix "$PROJECT_DIR/server"
 echo "✓ npm зависимости установлены"
 echo ""
 
@@ -100,8 +101,11 @@ rm -rf ~/rpmbuild/SOURCES/server
 mkdir -p ~/rpmbuild/SOURCES/server
 cp "$PROJECT_DIR/server/index.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/updater.js" ~/rpmbuild/SOURCES/server/
+cp "$PROJECT_DIR/server/smtp.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/install-package-update.sh" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/package.json" ~/rpmbuild/SOURCES/server/
+cp "$PROJECT_DIR/server/package-lock.json" ~/rpmbuild/SOURCES/server/
+cp -r "$PROJECT_DIR/server/node_modules" ~/rpmbuild/SOURCES/server/
 
 cp "$PROJECT_DIR/assets/backup-manager.svg" ~/rpmbuild/SOURCES/teanrus-backup-manager.svg
 echo "  ✓ Иконка найдена и скопирована"

@@ -10,6 +10,7 @@ interface SettingsPageProps {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSettings, backupMountPoint, onSave, onImport }) => {
   const [settings, setSettings] = useState(savedSettings);
+  const smtpAvailable = savedSettings.smtpAvailable !== false;
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -254,6 +255,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
           <i className="fa-solid fa-envelope text-blue-600"></i>
           Email-уведомления
         </h3>
+        {!smtpAvailable && (
+          <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-4" role="status">
+            {savedSettings.smtpUnavailableReason || 'SMTP-уведомления недоступны на этой системе. Остальные функции приложения работают.'}
+          </p>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label htmlFor="notification-level" className="block text-sm font-medium text-slate-700 mb-1.5">Отправлять</label>
@@ -261,6 +267,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               id="notification-level"
               value={settings.notifyLevel}
               onChange={event => update({ notifyLevel: event.target.value as BackupSettings['notifyLevel'] })}
+              disabled={!smtpAvailable}
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             >
               <option value="all">Все результаты</option>
@@ -275,6 +282,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               type="email"
               value={settings.notifyEmail}
               onChange={event => update({ notifyEmail: event.target.value })}
+              disabled={!smtpAvailable}
               placeholder="admin@example.org"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
@@ -286,6 +294,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               type="text"
               value={settings.smtpHost}
               onChange={event => update({ smtpHost: event.target.value })}
+              disabled={!smtpAvailable}
               placeholder="smtp.example.org"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
@@ -299,6 +308,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               max={65535}
               value={settings.smtpPort}
               onChange={event => update({ smtpPort: Number(event.target.value) })}
+              disabled={!smtpAvailable}
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
           </div>
@@ -309,6 +319,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               type="text"
               value={settings.smtpUsername}
               onChange={event => update({ smtpUsername: event.target.value })}
+              disabled={!smtpAvailable}
               autoComplete="username"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
@@ -320,6 +331,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               type="password"
               value={settings.smtpPassword}
               onChange={event => update({ smtpPassword: event.target.value })}
+              disabled={!smtpAvailable}
               placeholder={settings.smtpPasswordConfigured ? 'Оставьте пустым, чтобы сохранить текущий' : 'Пароль SMTP'}
               autoComplete="new-password"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
@@ -331,6 +343,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
             type="checkbox"
             checked={settings.smtpSecure}
             onChange={event => update({ smtpSecure: event.target.checked })}
+            disabled={!smtpAvailable}
           />
           TLS при подключении (обычно порт 465; для 587 выключено)
         </label>
@@ -341,7 +354,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
           <button
             type="button"
             onClick={() => void handleTestEmail()}
-            disabled={testingEmail || saving}
+            disabled={!smtpAvailable || testingEmail || saving}
             className="px-4 py-2 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 disabled:opacity-50"
           >
             {testingEmail ? 'Отправка…' : 'Сохранить и отправить тест'}

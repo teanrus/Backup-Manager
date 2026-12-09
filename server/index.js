@@ -7,9 +7,10 @@ import { access, chmod, lchown, lstat, mkdir, mkdtemp, readFile, readdir, realpa
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import nodemailer from 'nodemailer';
 import { checkForUpdate, preparePackageUpdate, readUpdateStatus } from './updater.js';
+import { loadSmtpTransporter } from './smtp.js';
 
+const { transporter: nodemailer, unavailableReason: smtpUnavailableReason } = await loadSmtpTransporter();
 const dataDir = path.resolve(process.env.BACKUP_MANAGER_DATA_DIR || path.join(os.homedir(), '.backup-manager'));
 const statePath = path.join(dataDir, 'state.json');
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -249,6 +250,8 @@ function publicState() {
       ...state.settings,
       smtpPassword: '',
       smtpPasswordConfigured: Boolean(state.settings.smtpPassword),
+      smtpAvailable: Boolean(nodemailer),
+      smtpUnavailableReason,
     },
     backend: {
       platform: process.platform,
@@ -285,6 +288,11 @@ function notificationMatches(level, message) {
 }
 
 async function sendEmailNotification(subject, text) {
+  if (!nodemailer) {
+    const error = new Error(smtpUnavailableReason);
+    error.status = 501;
+    throw error;
+  }
   const settings = state.settings;
   if (!settings.notifyEmail || !settings.smtpHost) {
     throw new Error('Укажите адрес получателя и SMTP-сервер в настройках.');
@@ -315,7 +323,7 @@ async function sendEmailNotification(subject, text) {
 
 async function addLog(level, message, jobName) {
   await persistLog(level, message, jobName);
-  if (!notificationMatches(level, message) || !state.settings.notifyEmail || !state.settings.smtpHost) return;
+  if (!nodemailer || !notificationMatches(level, message) || !state.settings.notifyEmail || !state.settings.smtpHost) return;
   void sendEmailNotification(jobName ? `${jobName}: ${level}` : level, message)
     .catch(error => {
       const safeMessage = state.settings.smtpPassword
