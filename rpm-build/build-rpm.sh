@@ -102,6 +102,7 @@ mkdir -p ~/rpmbuild/SOURCES/server
 cp "$PROJECT_DIR/server/index.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/updater.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/smtp.js" ~/rpmbuild/SOURCES/server/
+cp "$PROJECT_DIR/server/usb-format.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/install-package-update.sh" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/package.json" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/package-lock.json" ~/rpmbuild/SOURCES/server/
