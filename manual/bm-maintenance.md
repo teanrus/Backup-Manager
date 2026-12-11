@@ -14,10 +14,13 @@
 
 ## Установка и запуск
 
-Сохранить файл, например, в `/usr/local/sbin/bm-maintenance.sh`, затем выполнить:
+Создать каталог `/usr/local/sbin/`, перейти в него и скачать скрипт из официального репозитория:
 
 ```bash
-sudo install -m 755 bm-maintenance.sh /usr/local/sbin/bm-maintenance.sh
+sudo mkdir -p /usr/local/sbin/
+cd /usr/local/sbin/
+sudo curl -fL -o bm-maintenance.sh https://raw.githubusercontent.com/teanrus/Backup-Manager/main/manual/bm-maintenance.sh
+sudo chmod 755 bm-maintenance.sh
 ```
 
 Примеры запуска:
