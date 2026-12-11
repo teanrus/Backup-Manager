@@ -28,7 +28,16 @@ API_SERVICE="backup-manager-api.service"
 NGINX_SERVICE="nginx.service"
 
 MOUNT_POINT=""
-OUTPUT_DIR="./bm-reports"
+REPORT_HOME="${HOME:-/root}"
+REPORT_USER=""
+if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    SUDO_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)"
+    if [[ -n "$SUDO_HOME" ]]; then
+        REPORT_HOME="$SUDO_HOME"
+        REPORT_USER="$SUDO_USER"
+    fi
+fi
+OUTPUT_DIR="${REPORT_HOME%/}/bm-reports"
 
 ERRORS=0
 WARNINGS=0
@@ -57,6 +66,7 @@ while [[ $# -gt 0 ]]; do
         --output)
             [[ $# -ge 2 ]] || { echo "Не указан каталог после --output"; exit 2; }
             OUTPUT_DIR="$2"
+            REPORT_USER=""
             shift 2
             ;;
         *)
@@ -336,11 +346,23 @@ echo "Backup Manager Maintenance v$VERSION"
 echo "Режим: $MODE"
 
 if [[ "$MODE" == "report" ]]; then
-    mkdir -p "$OUTPUT_DIR" || exit 1
+    if [[ -n "$REPORT_USER" ]]; then
+        if ! command -v runuser >/dev/null 2>&1; then
+            echo "Ошибка: для сохранения отчёта от имени $REPORT_USER необходима команда runuser."
+            exit 1
+        fi
+        runuser -u "$REPORT_USER" -- mkdir -p "$OUTPUT_DIR" || exit 1
+    else
+        mkdir -p "$OUTPUT_DIR" || exit 1
+    fi
     REPORT_FILE="$OUTPUT_DIR/$(hostname)-$(date '+%Y%m%d-%H%M%S').txt"
 
     # Отчёт сохраняется одновременно на экран и в файл.
-    exec > >(tee "$REPORT_FILE") 2>&1
+    if [[ -n "$REPORT_USER" ]]; then
+        exec > >(runuser -u "$REPORT_USER" -- tee "$REPORT_FILE") 2>&1
+    else
+        exec > >(tee "$REPORT_FILE") 2>&1
+    fi
 fi
 
 if [[ "$MODE" == "repair" ]]; then
