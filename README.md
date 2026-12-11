@@ -6,7 +6,17 @@
 [![Version](https://img.shields.io/badge/version-3.3.0-FF6600?style=for-the-badge)](package.json)
 ![Purpose](https://img.shields.io/badge/Purpose-Backup_Automation-2E8B57?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/Platform-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)
-[![Documentation](https://img.shields.io/badge/Documentation-MANUAL-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](MANUAL.md)
+[![Documentation](https://img.shields.io/badge/Documentation-MANUAL-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](/manual/README.md.md)
+
+[![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+[![Version](https://img.shields.io/badge/version-3.3.0-FF6600?style=for-the-badge)](package.json)
+[![GitHub](https://img.shields.io/badge/GitHub-Primary-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/teanrus/Backup-Manager)
+[![GitFlic](https://img.shields.io/badge/GitFlic-Зеркало_РФ-0033A0?style=for-the-badge&logo=git&logoColor=white)](https://gitflic.ru/project/teanrus/Backup-Manager)
+
+[![BUILD](https://img.shields.io/github/actions/workflow/status/teanrus/Backup-Manager/build-packages.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/teanrus/Backup-Manager/actions)
+[![.DEB](https://img.shields.io/badge/.DEB-A81D33?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/teanrus/Backup-Manager/releases/tag/dist)
+[![.RPM](https://img.shields.io/badge/.RPM-0054A6?style=for-the-badge&logo=redhat&logoColor=white)](https://github.com/teanrus/Backup-Manager/releases/tag/dist)
+[![Documentation](https://img.shields.io/badge/Documentation-MANUAL-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](/manual/README.md)
 
 ![banner](assets/backup-manager-banner.jpg)
 
@@ -55,9 +65,12 @@
 
 При резервировании домашнего каталога учитывайте, что все скрытые данные, включая `.config`, `.ssh` и `.local`, исключаются по умолчанию.
 
->**Изменяемые приложения могут создавать несогласованные копии баз данных и профилей; для согласованной копии их следует закрыть перед запуском.**
-
-**Вложенные точки монтирования резервируются отдельными заданиями.**
+> [!WARNING]
+> Изменяемые приложения могут создавать несогласованные копии баз данных и профилей,
+> для согласованной копии их следует закрыть перед запуском.
+<!--  -->
+> [!NOTE]
+> Вложенные точки монтирования резервируются отдельными заданиями.
 
 ## Как это работает
 
