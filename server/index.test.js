@@ -1470,8 +1470,15 @@ test('recovery deletion removes files and directories but protects the machine r
     const response = await apiRequest(`${baseUrl}/api/recovery?path=${encodeURIComponent(relativePath)}`, {
       method: 'DELETE',
     });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true });
+    assert.equal(response.status, 202);
+    const operation = await response.json();
+    assert.equal(operation.status, 'running');
+    let status = operation;
+    for (let attempt = 0; attempt < 50 && status.status === 'running'; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      status = await (await apiRequest(`${baseUrl}/api/recovery/delete-status?id=${operation.id}`)).json();
+    }
+    assert.equal(status.status, 'success', status.message);
   }
   await assert.rejects(stat(nestedDirectory), { code: 'ENOENT' });
   await assert.rejects(stat(path.join(machineRoot, 'backup.tar.gz')), { code: 'ENOENT' });

@@ -107,6 +107,12 @@ export interface RecoveryEntry {
   modifiedAt: string;
 }
 
+export interface RecoveryDeletionStatus {
+  id: string;
+  status: 'running' | 'success' | 'error';
+  message: string;
+}
+
 export interface UsbDevice {
   name: string;
   path: string;
@@ -257,7 +263,9 @@ export const api = {
   getRecoveryEntries: (relativePath = '') =>
     request<{ path: string; entries: RecoveryEntry[] }>(`/api/recovery?path=${encodeURIComponent(relativePath)}`),
   deleteRecoveryEntry: (relativePath: string) =>
-    request<{ ok: boolean }>(`/api/recovery?path=${encodeURIComponent(relativePath)}`, { method: 'DELETE' }),
+    request<RecoveryDeletionStatus>(`/api/recovery?path=${encodeURIComponent(relativePath)}`, { method: 'DELETE' }),
+  getRecoveryDeletionStatus: (id: string) =>
+    request<RecoveryDeletionStatus>(`/api/recovery/delete-status?id=${encodeURIComponent(id)}`),
   restore: (relativePath: string, targetPath: string) =>
     request<{ ok: boolean }>('/api/recovery/restore', {
       method: 'POST',

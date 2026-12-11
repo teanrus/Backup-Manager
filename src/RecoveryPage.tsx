@@ -14,6 +14,7 @@ export const RecoveryPage: React.FC = () => {
   const [targetPath, setTargetPath] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyPath, setBusyPath] = useState('');
+  const [deletingPath, setDeletingPath] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -88,16 +89,24 @@ export const RecoveryPage: React.FC = () => {
     if (!window.confirm(`Удалить «${entry.name}»?\n\n${details}`)) return;
 
     setBusyPath(entry.path);
+    setDeletingPath(entry.path);
     setError('');
     setMessage('');
     try {
-      await api.deleteRecoveryEntry(entry.path);
+      const operation = await api.deleteRecoveryEntry(entry.path);
+      let deletionStatus = operation;
+      while (deletionStatus.status === 'running') {
+        await new Promise(resolve => window.setTimeout(resolve, 1000));
+        deletionStatus = await api.getRecoveryDeletionStatus(operation.id);
+      }
+      if (deletionStatus.status === 'error') throw new Error(deletionStatus.message);
       setEntries(currentEntries => currentEntries.filter(currentEntry => currentEntry.path !== entry.path));
       setMessage(`«${entry.name}» удалён из хранилища.`);
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : 'Не удалось удалить объект.');
     } finally {
       setBusyPath('');
+      setDeletingPath('');
     }
   };
 
@@ -129,6 +138,11 @@ export const RecoveryPage: React.FC = () => {
 
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
       {message && <div role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-700">{message}</div>}
+      {deletingPath && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          Удаление выполняется на SMB-сервере. Для большого каталога это может занять некоторое время.
+        </div>
+      )}
 
       <section className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="flex items-center gap-2 border-b border-slate-100 p-4 text-sm">
@@ -168,7 +182,7 @@ export const RecoveryPage: React.FC = () => {
                   aria-label={`Удалить ${entry.name}`}
                   className="rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-700 hover:bg-red-100 disabled:opacity-50"
                 >
-                  <i className="fa-solid fa-trash mr-1"></i>Удалить
+                  <i className="fa-solid fa-trash mr-1"></i>{deletingPath === entry.path ? 'Удаление…' : 'Удалить'}
                 </button>
                 {entry.type === 'file' && (
                   <button

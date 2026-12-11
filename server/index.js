@@ -59,6 +59,7 @@ const cancelledJobs = new Set();
 const scheduledRuns = new Map();
 const destinationLocks = new Set();
 const pendingJobs = [];
+const recoveryDeletionStatuses = new Map();
 let machineUsageCache = null;
 let processingQueue = false;
 let updateInstallStarting = false;
@@ -2526,9 +2527,43 @@ async function handleRequest(request, response) {
         error.status = 400;
         throw error;
       }
-      await rm(target, { recursive: targetStats.isDirectory() });
-      await addLog('info', `Удалён объект из хранилища восстановления: ${relativePath}.`);
-      return sendJson(response, 200, { ok: true });
+      const operationId = randomUUID();
+      recoveryDeletionStatuses.set(operationId, {
+        id: operationId,
+        status: 'running',
+        message: 'Удаление выполняется на SMB-сервере.',
+      });
+      void (async () => {
+        try {
+          await rm(target, { recursive: targetStats.isDirectory() });
+        } catch (error) {
+          const message = error.message || 'Не удалось удалить объект из хранилища.';
+          recoveryDeletionStatuses.set(operationId, { id: operationId, status: 'error', message });
+          try {
+            await addLog('error', `Не удалось удалить объект из хранилища восстановления ${relativePath}: ${message}`);
+          } catch (loggingError) {
+            console.error('Recovery deletion logging error:', loggingError);
+          }
+          return;
+        }
+        recoveryDeletionStatuses.set(operationId, {
+          id: operationId,
+          status: 'success',
+          message: 'Объект удалён из хранилища.',
+        });
+        try {
+          await addLog('info', `Удалён объект из хранилища восстановления: ${relativePath}.`);
+        } catch (loggingError) {
+          console.error('Recovery deletion logging error:', loggingError);
+        }
+      })();
+      return sendJson(response, 202, recoveryDeletionStatuses.get(operationId));
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/recovery/delete-status') {
+      const status = recoveryDeletionStatuses.get(url.searchParams.get('id') || '');
+      if (!status) return sendJson(response, 404, { error: 'Операция удаления не найдена.' });
+      return sendJson(response, 200, status);
     }
 
     if (request.method === 'GET' && url.pathname === '/api/recovery/download') {
