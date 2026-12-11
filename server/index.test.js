@@ -1449,6 +1449,43 @@ test('recovery lists and downloads files and rejects paths outside the machine r
   assert.equal((await apiRequest(`${baseUrl}/api/recovery?path=..%2F..%2Fetc`)).status, 400);
 });
 
+test('recovery deletion removes files and directories but protects the machine root and symlinks', async () => {
+  const mountPoint = path.join(dataDir, 'recovery-delete-mount');
+  await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint,
+    }),
+  });
+  const machineRoot = path.join(mountPoint, os.hostname());
+  const nestedDirectory = path.join(machineRoot, 'Old backup');
+  await mkdir(nestedDirectory, { recursive: true });
+  await writeFile(path.join(nestedDirectory, 'data.txt'), 'old data');
+  await writeFile(path.join(machineRoot, 'backup.tar.gz'), 'archive');
+  await writeFile(path.join(machineRoot, 'standalone.txt'), 'file');
+
+  for (const relativePath of ['Old backup', 'backup.tar.gz', 'standalone.txt']) {
+    const response = await apiRequest(`${baseUrl}/api/recovery?path=${encodeURIComponent(relativePath)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+  }
+  await assert.rejects(stat(nestedDirectory), { code: 'ENOENT' });
+  await assert.rejects(stat(path.join(machineRoot, 'backup.tar.gz')), { code: 'ENOENT' });
+  await assert.rejects(stat(path.join(machineRoot, 'standalone.txt')), { code: 'ENOENT' });
+  assert.equal((await apiRequest(`${baseUrl}/api/recovery?path=`, { method: 'DELETE' })).status, 400);
+  assert.equal((await apiRequest(`${baseUrl}/api/recovery?path=..%2F..%2Fetc`, { method: 'DELETE' })).status, 400);
+
+  const outsidePath = path.join(dataDir, 'outside-recovery-target');
+  await writeFile(outsidePath, 'keep');
+  await symlink(outsidePath, path.join(machineRoot, 'outside-link'));
+  assert.equal((await apiRequest(`${baseUrl}/api/recovery?path=outside-link`, { method: 'DELETE' })).status, 400);
+  assert.equal(await readFile(outsidePath, 'utf8'), 'keep');
+});
+
 test('archive jobs create archives independently and keep the configured newest copy', async () => {
   const sourcePath = path.join(dataDir, 'archive-source');
   const mountPoint = path.join(dataDir, 'archive-mount');

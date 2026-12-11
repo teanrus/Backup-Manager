@@ -1766,7 +1766,7 @@ async function recoveryRoot() {
   return root;
 }
 
-async function resolveRecoveryPath(relativePath) {
+async function resolveRecoveryPath(relativePath, allowRoot = true) {
   const root = await recoveryRoot();
   const rootStats = await lstat(root);
   if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) {
@@ -1783,6 +1783,11 @@ async function resolveRecoveryPath(relativePath) {
   const relative = path.relative(root, target);
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     const error = new Error('Путь должен находиться в каталоге этой машины.');
+    error.status = 400;
+    throw error;
+  }
+  if (!allowRoot && !relative) {
+    const error = new Error('Нельзя удалить корневой каталог хранилища этой машины.');
     error.status = 400;
     throw error;
   }
@@ -2510,6 +2515,20 @@ async function handleRequest(request, response) {
     if (request.method === 'GET' && url.pathname === '/api/recovery') {
       const relativePath = url.searchParams.get('path') || '';
       return sendJson(response, 200, { path: relativePath, entries: await listRecoveryEntries(relativePath) });
+    }
+
+    if (request.method === 'DELETE' && url.pathname === '/api/recovery') {
+      const relativePath = url.searchParams.get('path') || '';
+      const target = await resolveRecoveryPath(relativePath, false);
+      const targetStats = await lstat(target);
+      if (!targetStats.isFile() && !targetStats.isDirectory()) {
+        const error = new Error('Удалять можно только файлы и каталоги.');
+        error.status = 400;
+        throw error;
+      }
+      await rm(target, { recursive: targetStats.isDirectory() });
+      await addLog('info', `Удалён объект из хранилища восстановления: ${relativePath}.`);
+      return sendJson(response, 200, { ok: true });
     }
 
     if (request.method === 'GET' && url.pathname === '/api/recovery/download') {

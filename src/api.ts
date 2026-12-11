@@ -256,6 +256,8 @@ export const api = {
     request<{ accepted: boolean }>(`/api/jobs/${id}/stop`, { method: 'POST' }),
   getRecoveryEntries: (relativePath = '') =>
     request<{ path: string; entries: RecoveryEntry[] }>(`/api/recovery?path=${encodeURIComponent(relativePath)}`),
+  deleteRecoveryEntry: (relativePath: string) =>
+    request<{ ok: boolean }>(`/api/recovery?path=${encodeURIComponent(relativePath)}`, { method: 'DELETE' }),
   restore: (relativePath: string, targetPath: string) =>
     request<{ ok: boolean }>('/api/recovery/restore', {
       method: 'POST',

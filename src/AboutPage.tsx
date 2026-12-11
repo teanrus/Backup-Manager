@@ -120,6 +120,27 @@ export const AboutPage: React.FC = () => {
     </section>
 
     <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+      <h3 className="font-semibold text-slate-800 mb-3">Документация</h3>
+      <ul className="space-y-2 text-sm">
+        <li>
+          <a className="text-blue-600 hover:underline" href="https://github.com/teanrus/Backup-Manager/blob/main/manual/User-Manual.md" target="_blank" rel="noopener noreferrer">
+            Руководство пользователя
+          </a>
+        </li>
+        <li>
+          <a className="text-blue-600 hover:underline" href="https://github.com/teanrus/Backup-Manager/blob/main/manual/System-Administrator%E2%80%99s-Guide.md" target="_blank" rel="noopener noreferrer">
+            Руководство системного администратора
+          </a>
+        </li>
+        <li>
+          <a className="text-blue-600 hover:underline" href="https://github.com/teanrus/Backup-Manager/blob/main/manual/bm-maintenance.md" target="_blank" rel="noopener noreferrer">
+            Проверка рабочих станций
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
       <h3 className="font-semibold text-slate-800 mb-3">Обновления</h3>
       <p className="text-sm text-slate-600 mb-4">
         Проверяется опубликованный пакет для этой системы в GitHub Release <code>dist</code>.

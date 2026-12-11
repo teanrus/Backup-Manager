@@ -81,6 +81,26 @@ export const RecoveryPage: React.FC = () => {
     }
   };
 
+  const deleteEntry = async (entry: RecoveryEntry) => {
+    const details = entry.type === 'directory'
+      ? 'Каталог и всё его содержимое будут удалены без возможности восстановления.'
+      : 'Файл будет удалён без возможности восстановления.';
+    if (!window.confirm(`Удалить «${entry.name}»?\n\n${details}`)) return;
+
+    setBusyPath(entry.path);
+    setError('');
+    setMessage('');
+    try {
+      await api.deleteRecoveryEntry(entry.path);
+      setEntries(currentEntries => currentEntries.filter(currentEntry => currentEntry.path !== entry.path));
+      setMessage(`«${entry.name}» удалён из хранилища.`);
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Не удалось удалить объект.');
+    } finally {
+      setBusyPath('');
+    }
+  };
+
   const parentPath = currentPath.split('/').slice(0, -1).join('/');
 
   return (
@@ -142,6 +162,14 @@ export const RecoveryPage: React.FC = () => {
                 )}
                 <span className="text-xs text-slate-400">{entry.type === 'file' ? formatSize(entry.size) : 'Каталог'}</span>
                 <span className="hidden text-xs text-slate-400 lg:inline">{formatTimestamp(entry.modifiedAt)}</span>
+                <button
+                  onClick={() => void deleteEntry(entry)}
+                  disabled={Boolean(busyPath)}
+                  aria-label={`Удалить ${entry.name}`}
+                  className="rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-700 hover:bg-red-100 disabled:opacity-50"
+                >
+                  <i className="fa-solid fa-trash mr-1"></i>Удалить
+                </button>
                 {entry.type === 'file' && (
                   <button
                     onClick={() => void download(entry)}
