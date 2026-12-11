@@ -182,7 +182,7 @@ export const DirectCopyPage: React.FC = () => {
     try {
       await api.formatUsbDevice(selectedDevice, formatConfirmName, formatType);
       setFormatConfirmName('');
-      setMessage('USB-накопитель отформатирован.');
+      setMessage('Форматирование завершено. Чтобы копировать файлы, накопитель должен быть примонтирован. Если система не примонтировала его автоматически, подключите его через файловый менеджер.');
       await refreshDevices();
     } catch (formatError) {
       setError(formatError instanceof Error ? formatError.message : 'Не удалось отформатировать накопитель.');
@@ -301,7 +301,7 @@ export const DirectCopyPage: React.FC = () => {
             </button>
           </div>
           {devices.length === 0 ? (
-            <p className="text-sm text-slate-500">Примонтированные съёмные накопители не найдены.</p>
+            <p className="text-sm text-slate-500">Съёмные накопители не найдены.</p>
           ) : (
             <div className="space-y-2">
               {devices.map(device => (

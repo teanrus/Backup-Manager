@@ -2894,7 +2894,7 @@ async function handleRequest(request, response) {
         throw error;
       }
       for (const mountPoint of device.mountPoints) await runCommand('umount', ['--', mountPoint]);
-      if (format === 'ntfs') await runCommand('mkfs.ntfs', ['-f', '--', device.path]);
+      if (format === 'ntfs') await runCommand('mkfs.ntfs', ['-f', device.path]);
       if (format === 'ext4') await runCommand('mkfs.ext4', ['-F', device.path]);
       if (format === 'exfat') await runCommand('mkfs.exfat', [device.path]);
       await addLog('warning', `USB-накопитель ${device.path} отформатирован в ${format.toUpperCase()}.`);
