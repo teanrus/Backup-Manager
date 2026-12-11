@@ -688,7 +688,9 @@ async function verifyRsyncCopy(args, { jobId, source, destination }) {
     ...args.slice(-2),
   ];
   const output = await runRsync(verificationArgs, { jobId, source, destination });
-  const differences = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const differences = output.split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line && !/^skipping non-regular file ".+"$/.test(line));
   if (differences.length > 0) {
     const sample = differences.slice(0, 5).join(', ');
     const remainder = differences.length > 5 ? ` и ещё ${differences.length - 5}` : '';

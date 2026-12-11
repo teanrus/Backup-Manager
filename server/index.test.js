@@ -204,6 +204,7 @@ if [ "$verification" -eq 1 ]; then
     done
     if [ "$metadata_options_missing" -eq 1 ]; then printf '.f...pog... metadata-only.txt\\n'; fi
   fi
+  if [ -f "$RSYNC_SKIP_NONREGULAR_FLAG" ]; then printf 'skipping non-regular file "slideshow"\\n'; fi
   exit 0
 fi
 if [ "$restore" -eq 1 ]; then
@@ -267,6 +268,7 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\nTotal transferred file s
       RSYNC_TRANSIENT_FLAG: path.join(dataDir, 'rsync-transient'),
       RSYNC_TRANSIENT_DONE_FLAG: path.join(dataDir, 'rsync-transient-done'),
       RSYNC_VERIFY_MISMATCH_FLAG: path.join(dataDir, 'rsync-verify-mismatch'),
+      RSYNC_SKIP_NONREGULAR_FLAG: path.join(dataDir, 'rsync-skip-nonregular'),
       RSYNC_ERROR_PATH: '/mock/destination/папка с ошибкой',
       MOCK_STALE_MOUNTPOINT: staleMountPoint,
       MOCK_SMB_MOUNTPOINT: mockSmbMountPoint,
@@ -745,25 +747,31 @@ test('USB copy uses portable options for exFAT and skips metadata and symlinks',
   await writeFile(path.join(sourcePath, 'payload.txt'), 'USB backup');
   await mkdir(mockUsbMountPoint, { recursive: true });
   await writeFile(path.join(dataDir, 'rsync-args.txt'), '');
+  const skipNonRegularFlag = path.join(dataDir, 'rsync-skip-nonregular');
+  await writeFile(skipNonRegularFlag, '');
 
-  const startResponse = await apiRequest(`${baseUrl}/api/direct-copy/usb/copy`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sources: [sourcePath], device: '/dev/sdb' }),
-  });
-  assert.equal(startResponse.status, 202);
-  const started = await startResponse.json();
-  let status = started;
-  for (let attempt = 0; attempt < 50 && status.status === 'running'; attempt += 1) {
-    await new Promise(resolve => setTimeout(resolve, 20));
-    status = await (await apiRequest(`${baseUrl}/api/direct-copy/status?id=${started.id}`)).json();
+  try {
+    const startResponse = await apiRequest(`${baseUrl}/api/direct-copy/usb/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sources: [sourcePath], device: '/dev/sdb' }),
+    });
+    assert.equal(startResponse.status, 202);
+    const started = await startResponse.json();
+    let status = started;
+    for (let attempt = 0; attempt < 50 && status.status === 'running'; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      status = await (await apiRequest(`${baseUrl}/api/direct-copy/status?id=${started.id}`)).json();
+    }
+    assert.equal(status.status, 'success', status.message);
+    const rsyncArgs = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
+    assert.ok(rsyncArgs.includes('-rt'));
+    assert.ok(!rsyncArgs.includes('-aHAX'));
+    assert.ok(!rsyncArgs.includes('--numeric-ids'));
+    assert.ok(rsyncArgs.includes('--no-links'));
+  } finally {
+    await rm(skipNonRegularFlag, { force: true });
   }
-  assert.equal(status.status, 'success', status.message);
-  const rsyncArgs = (await readFile(path.join(dataDir, 'rsync-args.txt'), 'utf8')).trim().split('\n');
-  assert.ok(rsyncArgs.includes('-rt'));
-  assert.ok(!rsyncArgs.includes('-aHAX'));
-  assert.ok(!rsyncArgs.includes('--numeric-ids'));
-  assert.ok(rsyncArgs.includes('--no-links'));
 });
 
 test('SSH destination check accepts a writable path containing spaces and quotes', async () => {
