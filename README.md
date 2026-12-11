@@ -3,7 +3,7 @@
 Синхронизация локальных каталогов с удалённым SMB-сервером
 
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.3.0-FF6600?style=for-the-badge)](package.json)
+[![Version](https://img.shields.io/badge/version-3.3.1-FF6600?style=for-the-badge)](package.json)
 [![GitHub](https://img.shields.io/badge/GitHub-Primary-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/teanrus/Backup-Manager)
 [![GitFlic](https://img.shields.io/badge/GitFlic-Зеркало_РФ-0033A0?style=for-the-badge&logo=git&logoColor=white)](https://gitflic.ru/project/teanrus/Backup-Manager)
 
