@@ -143,6 +143,8 @@ before(async () => {
   );
   await writeFile(path.join(mockBinDir, 'mount.cifs'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$MOUNT_CIFS_ARGS_LOG"\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(mockBinDir, 'umount'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await writeFile(path.join(mockBinDir, 'sfdisk'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$SFDISK_ARGS_LOG"\ncat > "$SFDISK_INPUT_LOG"\nexit 0\n', { mode: 0o755 });
+  await writeFile(path.join(mockBinDir, 'udevadm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(mockBinDir, 'mkfs.ntfs'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$MKFS_NTFS_ARGS_LOG"\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(mockBinDir, 'smbclient'), '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "mock smbclient 1.0\\n"; fi\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(mockBinDir, 'lsblk'), '#!/bin/sh\nprintf "%s\\n" "$MOCK_LSBLK_JSON"\n', { mode: 0o755 });
@@ -257,6 +259,8 @@ printf "Number of files: 1\\nTotal file size: 0 bytes\\nTotal transferred file s
       TAR_DISK_FULL_FLAG: path.join(dataDir, 'tar-disk-full'),
       TAR_ARGS_LOG: path.join(dataDir, 'tar-args.txt'),
       MOUNT_CIFS_ARGS_LOG: path.join(dataDir, 'mount-cifs-args.txt'),
+      SFDISK_ARGS_LOG: path.join(dataDir, 'sfdisk-args.txt'),
+      SFDISK_INPUT_LOG: path.join(dataDir, 'sfdisk-input.txt'),
       MKFS_NTFS_ARGS_LOG: path.join(dataDir, 'mkfs-ntfs-args.txt'),
       RSYNC_LOCALE_LOG: path.join(dataDir, 'rsync-locale.txt'),
       RSYNC_INVOCATIONS_LOG: path.join(dataDir, 'rsync-invocations.txt'),
@@ -714,16 +718,24 @@ test('USB device listing includes USB disks with RM=false and partition mountpoi
   assert.deepEqual(devices[0].mountPoints, [mockUsbMountPoint]);
 });
 
-test('USB NTFS formatting passes the device path to mkfs.ntfs', { skip: process.getuid?.() !== 0 }, async () => {
+test('USB NTFS formatting creates a GPT partition and formats that partition', { skip: process.getuid?.() !== 0 }, async () => {
   const response = await apiRequest(`${baseUrl}/api/direct-copy/usb/format`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ device: '/dev/sdb', confirmName: 'sdb', format: 'ntfs' }),
+    body: JSON.stringify({ device: '/dev/sdb', confirmName: 'sdb', format: 'ntfs', volumeLabel: 'Backup-Manager' }),
   });
   assert.equal(response.status, 200);
   assert.deepEqual(
+    (await readFile(path.join(dataDir, 'sfdisk-args.txt'), 'utf8')).trim().split('\n'),
+    ['--wipe', 'always', '--wipe-partitions', 'always', '--label', 'gpt', '/dev/sdb'],
+  );
+  assert.equal(
+    await readFile(path.join(dataDir, 'sfdisk-input.txt'), 'utf8'),
+    ', , EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n',
+  );
+  assert.deepEqual(
     (await readFile(path.join(dataDir, 'mkfs-ntfs-args.txt'), 'utf8')).trim().split('\n'),
-    ['-f', '/dev/sdb'],
+    ['-f', '-L', 'Backup-Manager', '/dev/sdb1'],
   );
 });
 

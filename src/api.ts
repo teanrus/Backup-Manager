@@ -225,10 +225,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ sources, device }),
     }),
-  formatUsbDevice: (device: string, confirmName: string, format: 'ntfs' | 'ext4' | 'exfat') =>
+  formatUsbDevice: (device: string, confirmName: string, format: 'ntfs' | 'ext4' | 'exfat', volumeLabel: string) =>
     request<{ ok: boolean }>('/api/direct-copy/usb/format', {
       method: 'POST',
-      body: JSON.stringify({ device, confirmName, format }),
+      body: JSON.stringify({ device, confirmName, format, volumeLabel }),
     }),
   getDirectCopyStatus: (id: string) =>
     request<DirectCopyStatus>(`/api/direct-copy/status?id=${encodeURIComponent(id)}`),

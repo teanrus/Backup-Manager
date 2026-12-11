@@ -29,6 +29,7 @@ export const DirectCopyPage: React.FC = () => {
   const [devices, setDevices] = useState<UsbDevice[]>([]);
   const [selectedDevice, setSelectedDevice] = useState('');
   const [formatType, setFormatType] = useState<'ntfs' | 'ext4' | 'exfat'>('ntfs');
+  const [volumeLabel, setVolumeLabel] = useState('Backup-Manager');
   const [formatConfirmName, setFormatConfirmName] = useState('');
 
   const [busy, setBusy] = useState(false);
@@ -180,7 +181,7 @@ export const DirectCopyPage: React.FC = () => {
     setError('');
     setMessage('');
     try {
-      await api.formatUsbDevice(selectedDevice, formatConfirmName, formatType);
+      await api.formatUsbDevice(selectedDevice, formatConfirmName, formatType, volumeLabel);
       setFormatConfirmName('');
       setMessage('Форматирование завершено. Чтобы копировать файлы, накопитель должен быть примонтирован. Если система не примонтировала его автоматически, подключите его через файловый менеджер.');
       await refreshDevices();
@@ -322,7 +323,7 @@ export const DirectCopyPage: React.FC = () => {
           )}
 
           {selected && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-lg bg-slate-50 p-4">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-lg bg-slate-50 p-4">
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">Файловая система</label>
                 <select value={formatType} onChange={event => setFormatType(event.target.value as 'ntfs' | 'ext4' | 'exfat')} className={inputClass}>
@@ -332,12 +333,16 @@ export const DirectCopyPage: React.FC = () => {
                 </select>
               </div>
               <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Метка тома</label>
+                <input value={volumeLabel} onChange={event => setVolumeLabel(event.target.value)} className={inputClass} />
+              </div>
+              <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">Подтверждение имени</label>
                 <input value={formatConfirmName} onChange={event => setFormatConfirmName(event.target.value)} placeholder={selected.name} className={`${inputClass} font-mono`} />
               </div>
               <div className="flex items-end">
                 <button
-                  disabled={busy || formatConfirmName !== selected.name}
+                  disabled={busy || formatConfirmName !== selected.name || !volumeLabel.trim()}
                   onClick={() => void formatUsb()}
                   className="w-full px-3 py-2.5 bg-red-600 text-white rounded-lg text-sm hover:bg-red-700 disabled:opacity-50"
                 >

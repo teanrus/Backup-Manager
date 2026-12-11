@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkForUpdate, preparePackageUpdate, readUpdateStatus } from './updater.js';
 import { loadSmtpTransporter } from './smtp.js';
+import { validateUsbVolumeLabel } from './usb-format.js';
 
 const { transporter: nodemailer, unavailableReason: smtpUnavailableReason } = await loadSmtpTransporter();
 const dataDir = path.resolve(process.env.BACKUP_MANAGER_DATA_DIR || path.join(os.homedir(), '.backup-manager'));
@@ -569,11 +570,11 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
 }
 
 function runCommand(command, args, options = {}) {
-  const { onStdout, onStdoutBytes, onStderr, jobId, ...spawnOptions } = options;
+  const { onStdout, onStdoutBytes, onStderr, jobId, input, ...spawnOptions } = options;
   if (jobId && cancelledJobs.has(jobId)) return Promise.reject(new Error('Задание остановлено.'));
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       env: {
         ...process.env,
         LC_ALL: command === 'rsync' ? 'C.UTF-8' : 'C',
@@ -581,6 +582,7 @@ function runCommand(command, args, options = {}) {
       },
       ...spawnOptions,
     });
+    if (input !== undefined) child.stdin.end(input);
     if (jobId) activeProcesses.set(jobId, child);
     let stdout = '';
     let stderr = '';
@@ -2893,11 +2895,19 @@ async function handleRequest(request, response) {
         error.status = 400;
         throw error;
       }
+      const volumeLabel = validateUsbVolumeLabel(format, body.volumeLabel);
       for (const mountPoint of device.mountPoints) await runCommand('umount', ['--', mountPoint]);
-      if (format === 'ntfs') await runCommand('mkfs.ntfs', ['-f', device.path]);
-      if (format === 'ext4') await runCommand('mkfs.ext4', ['-F', device.path]);
-      if (format === 'exfat') await runCommand('mkfs.exfat', [device.path]);
-      await addLog('warning', `USB-накопитель ${device.path} отформатирован в ${format.toUpperCase()}.`);
+      if (format === 'ntfs') {
+        await runCommand('sfdisk', ['--wipe', 'always', '--wipe-partitions', 'always', '--label', 'gpt', device.path], {
+          input: ', , EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n',
+        });
+        await runCommand('udevadm', ['settle']);
+        const partitionPath = `${device.path}${/\d$/.test(device.path) ? 'p1' : '1'}`;
+        await runCommand('mkfs.ntfs', ['-f', '-L', volumeLabel, partitionPath]);
+      }
+      if (format === 'ext4') await runCommand('mkfs.ext4', ['-F', '-L', volumeLabel, device.path]);
+      if (format === 'exfat') await runCommand('mkfs.exfat', ['-L', volumeLabel, device.path]);
+      await addLog('warning', `USB-накопитель ${device.path} отформатирован в ${format.toUpperCase()} с меткой «${volumeLabel}».`);
       return sendJson(response, 200, { ok: true });
     }
 
