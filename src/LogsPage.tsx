@@ -1,20 +1,54 @@
 import React, { useState } from 'react';
 import { LogEntry } from './types';
-import { formatTimestamp } from './api';
+import { formatTimestamp, LogClearRequest } from './api';
 
 interface LogsPageProps {
   logs: LogEntry[];
+  onClearLogs: (selection: LogClearRequest) => Promise<boolean>;
 }
 
-export const LogsPage: React.FC<LogsPageProps> = ({ logs }) => {
+export const LogsPage: React.FC<LogsPageProps> = ({ logs, onClearLogs }) => {
   const [filter, setFilter] = useState<'all' | 'info' | 'success' | 'warning' | 'error'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [isClearing, setIsClearing] = useState(false);
+  const [clearNotice, setClearNotice] = useState('');
+  const invalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
 
   const filteredLogs = logs.filter(log => {
     if (filter !== 'all' && log.level !== filter) return false;
     if (searchQuery && !log.message.toLowerCase().includes(searchQuery.toLowerCase())) return false;
     return true;
   });
+
+  const clearAllLogs = async () => {
+    if (!window.confirm('Удалить весь журнал событий? Это действие нельзя отменить.')) return;
+    setIsClearing(true);
+    setClearNotice('');
+    try {
+      if (await onClearLogs({ all: true })) setClearNotice('Журнал полностью очищен.');
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
+  const clearLogsForPeriod = async () => {
+    if (!fromDate || !toDate || invalidDateRange) return;
+    const from = new Date(`${fromDate}T00:00:00`);
+    const to = new Date(`${toDate}T00:00:00`);
+    to.setDate(to.getDate() + 1);
+    if (!window.confirm(`Удалить записи журнала за период с ${fromDate} по ${toDate}? Это действие нельзя отменить.`)) return;
+    setIsClearing(true);
+    setClearNotice('');
+    try {
+      if (await onClearLogs({ from: from.toISOString(), to: to.toISOString() })) {
+        setClearNotice('Записи за выбранный период удалены.');
+      }
+    } finally {
+      setIsClearing(false);
+    }
+  };
 
   const levelConfig = {
     info: { icon: 'fa-circle-info', color: 'text-blue-500', bg: 'bg-blue-50', label: 'Информация' },
@@ -29,6 +63,51 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs }) => {
         <h2 className="text-2xl font-bold text-slate-800">Журнал событий</h2>
         <p className="text-slate-500 text-sm mt-1">История синхронизации, архивирования и восстановления</p>
       </div>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
+        <div>
+          <h3 className="font-semibold text-slate-800">Очистка журнала</h3>
+          <p className="mt-1 text-xs text-slate-500">Выберите диапазон дат или удалите все записи.</p>
+        </div>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
+          <label className="flex flex-col gap-1 text-xs font-medium text-slate-600">
+            С
+            <input
+              type="date"
+              value={fromDate}
+              onChange={event => { setFromDate(event.target.value); setClearNotice(''); }}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-700"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs font-medium text-slate-600">
+            По (включительно)
+            <input
+              type="date"
+              value={toDate}
+              onChange={event => { setToDate(event.target.value); setClearNotice(''); }}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-700"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={isClearing || !fromDate || !toDate || invalidDateRange}
+            onClick={() => void clearLogsForPeriod()}
+            className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Очистить за период
+          </button>
+          <button
+            type="button"
+            disabled={isClearing || logs.length === 0}
+            onClick={() => void clearAllLogs()}
+            className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 lg:ml-auto"
+          >
+            Очистить весь журнал
+          </button>
+        </div>
+        {invalidDateRange && <p className="text-xs text-red-600">Начало периода не может быть позже его окончания.</p>}
+        {clearNotice && <p role="status" className="text-xs text-green-700">{clearNotice}</p>}
+      </section>
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3">

@@ -36,6 +36,8 @@ export interface AppState {
   };
 }
 
+export type LogClearRequest = { all: true } | { from: string; to: string };
+
 export interface SettingsExport {
   format: 'backup-manager-settings';
   version: 1;
@@ -244,6 +246,11 @@ export const api = {
     request<BackupJob>(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   deleteJob: (id: string) =>
     request<{ ok: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
+  clearLogs: (selection: LogClearRequest) =>
+    request<{ ok: boolean; deletedCount: number }>('/api/logs', {
+      method: 'DELETE',
+      body: JSON.stringify(selection),
+    }),
   runJob: (id: string) =>
     request<{ accepted: boolean }>(`/api/jobs/${id}/run`, { method: 'POST' }),
   confirmDeletion: (id: string, token: string) =>

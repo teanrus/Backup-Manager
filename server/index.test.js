@@ -2197,3 +2197,65 @@ test('settings export excludes passwords and import replaces configuration safel
   assert.equal(persisted.smbConfig.password, '');
   assert.equal(persisted.settings.smtpPassword, '');
 });
+
+test('logs can be cleared by a date period or all at once', async () => {
+  const getLogs = async () => (await (await apiRequest(`${baseUrl}/api/state`)).json()).logs;
+  const initialState = await (await apiRequest(`${baseUrl}/api/state`)).json();
+  await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(initialState.settings),
+  });
+  const initialLogs = await getLogs();
+  assert.ok(initialLogs.length > 0);
+
+  const futureStart = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const futureEnd = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+  const noMatchResponse = await apiRequest(`${baseUrl}/api/logs`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: futureStart, to: futureEnd }),
+  });
+  assert.equal(noMatchResponse.status, 200);
+  assert.equal((await noMatchResponse.json()).deletedCount, 0);
+  assert.equal((await getLogs()).length, initialLogs.length);
+
+  const invalidPeriodResponse = await apiRequest(`${baseUrl}/api/logs`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: futureEnd, to: futureStart }),
+  });
+  assert.equal(invalidPeriodResponse.status, 400);
+  assert.equal((await getLogs()).length, initialLogs.length);
+
+  const periodResponse = await apiRequest(`${baseUrl}/api/logs`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: '1970-01-01T00:00:00.000Z',
+      to: '9999-12-31T23:59:59.999Z',
+    }),
+  });
+  assert.equal(periodResponse.status, 200);
+  assert.equal((await periodResponse.json()).deletedCount, initialLogs.length);
+  assert.equal((await getLogs()).length, 0);
+
+  const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+  await apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state.settings),
+  });
+  assert.equal((await getLogs()).length, 1);
+  const clearAllResponse = await apiRequest(`${baseUrl}/api/logs`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ all: true }),
+  });
+  assert.equal(clearAllResponse.status, 200);
+  assert.equal((await clearAllResponse.json()).deletedCount, 1);
+  assert.equal((await getLogs()).length, 0);
+
+  const persisted = JSON.parse(await readFile(path.join(dataDir, 'state.json'), 'utf8'));
+  assert.deepEqual(persisted.logs, []);
+});

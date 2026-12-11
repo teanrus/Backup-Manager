@@ -2174,6 +2174,39 @@ async function handleRequest(request, response) {
       return sendJson(response, 200, await runSystemDiagnostics());
     }
     if (request.method === 'GET' && url.pathname === '/api/state') return sendJson(response, 200, publicState());
+    if (request.method === 'DELETE' && url.pathname === '/api/logs') {
+      const body = await readJson(request);
+      if (body.all === true && body.from === undefined && body.to === undefined) {
+        const deletedCount = state.logs.length;
+        state.logs = [];
+        await saveState();
+        return sendJson(response, 200, { ok: true, deletedCount });
+      }
+
+      const parseCanonicalTimestamp = value => {
+        if (typeof value !== 'string') return null;
+        const timestamp = Date.parse(value);
+        return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value
+          ? timestamp
+          : null;
+      };
+      const from = parseCanonicalTimestamp(body.from);
+      const to = parseCanonicalTimestamp(body.to);
+      if (from === null || to === null || from >= to || body.all !== undefined) {
+        const error = new Error('Укажите корректный период очистки журнала.');
+        error.status = 400;
+        throw error;
+      }
+
+      const previousCount = state.logs.length;
+      state.logs = state.logs.filter(log => {
+        const timestamp = Date.parse(log.timestamp);
+        return Number.isNaN(timestamp) || timestamp < from || timestamp >= to;
+      });
+      const deletedCount = previousCount - state.logs.length;
+      await saveState();
+      return sendJson(response, 200, { ok: true, deletedCount });
+    }
     if (request.method === 'GET' && url.pathname === '/api/settings/export') {
       const { smtpPassword, ...settings } = state.settings;
       return sendJson(response, 200, {

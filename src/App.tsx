@@ -11,7 +11,7 @@ import { AboutPage } from './AboutPage';
 import { RecoveryPage } from './RecoveryPage';
 import { DiagnosticsPage } from './DiagnosticsPage';
 import { DirectCopyPage } from './DirectCopyPage';
-import { api, AppState, BackupSettings } from './api';
+import { api, AppState, BackupSettings, LogClearRequest } from './api';
 
 const emptyState: AppState = {
   jobs: [],
@@ -101,6 +101,10 @@ function App() {
     void perform(() => api.deleteJob(id));
   }, [perform]);
 
+  const handleClearLogs = useCallback((selection: LogClearRequest) => (
+    perform(() => api.clearLogs(selection))
+  ), [perform]);
+
   const handleUpdateSchedule = useCallback((id: string, schedule: BackupJob['schedule']) => {
     void perform(() => api.updateJob(id, { schedule }));
   }, [perform]);
@@ -134,7 +138,7 @@ function App() {
       case 'schedule':
         return <SchedulePage jobs={appState.jobs} onUpdateSchedule={handleUpdateSchedule} />;
       case 'logs':
-        return <LogsPage logs={appState.logs} />;
+        return <LogsPage logs={appState.logs} onClearLogs={handleClearLogs} />;
       case 'diagnostics':
         return <DiagnosticsPage />;
       case 'settings':
