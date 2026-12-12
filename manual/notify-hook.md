@@ -5,10 +5,46 @@
 
 ## Установка
 
-Скопируйте скрипт в отдельный защищённый каталог:
+Сначала создайте каталог назначения и установите скрипт. Ниже показан вариант для пакета,
+установленного из текущего репозитория или исходной копии проекта:
 
 ```sh
+cd /путь/к/Backup-Manager/manual
+sudo install -d -o root -g root -m 0750 /opt/backup-manager
 sudo install -o root -g root -m 0750 notify.sh /opt/backup-manager/notify.sh
+```
+
+Если каталог уже открыт в другом месте, используйте полный путь к файлу:
+
+```sh
+sudo install -d -o root -g root -m 0750 /opt/backup-manager
+sudo install -o root -g root -m 0750 \
+  /полный/путь/к/Backup-Manager/manual/notify.sh \
+  /opt/backup-manager/notify.sh
+```
+
+Проверить создание файлов можно командами:
+
+```sh
+ls -l /opt/backup-manager/notify.sh
+test -x /opt/backup-manager/notify.sh && echo "Скрипт установлен и исполняемый"
+```
+
+Если файл из каталога документации недоступен на системе, создайте его самостоятельно.
+Например, скопируйте содержимое [`notify.sh`](./notify.sh) в редакторе или выполните:
+
+```sh
+sudo install -d -o root -g root -m 0750 /opt/backup-manager
+sudo tee /opt/backup-manager/notify.sh >/dev/null <<'SCRIPT'
+#!/bin/sh
+PAYLOAD="$(cat)"
+LOG_FILE="${BACKUP_MANAGER_HOOK_LOG:-/var/log/backup-manager-notifications.jsonl}"
+mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || exit 1
+printf "%s\n" "$PAYLOAD" >> "$LOG_FILE" || exit 1
+exit 0
+SCRIPT
+sudo chown root:root /opt/backup-manager/notify.sh
+sudo chmod 0750 /opt/backup-manager/notify.sh
 ```
 
 В настройках Backup Manager включите **«Локальный hook»** и укажите абсолютный путь:
