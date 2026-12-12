@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api, formatTimestamp, RecoveryEntry } from './api';
+import { api, formatTimestamp, LocalDirectory, RecoveryEntry } from './api';
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} Б`;
@@ -17,6 +17,64 @@ export const RecoveryPage: React.FC = () => {
   const [deletingPath, setDeletingPath] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
+  const [pickerPath, setPickerPath] = useState('/home');
+  const [pickerDirectories, setPickerDirectories] = useState<LocalDirectory[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState('');
+  const [pickerRefresh, setPickerRefresh] = useState(0);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+
+  useEffect(() => {
+    if (!directoryPickerOpen) return;
+    let active = true;
+    setPickerLoading(true);
+    setPickerError('');
+    void api.getLocalDirectories(pickerPath).then(result => {
+      if (active) {
+        setPickerPath(result.path);
+        setPickerDirectories(result.directories);
+      }
+    }).catch(loadError => {
+      if (active) setPickerError(loadError instanceof Error ? loadError.message : 'Не удалось прочитать каталог.');
+    }).finally(() => {
+      if (active) setPickerLoading(false);
+    });
+    return () => { active = false; };
+  }, [directoryPickerOpen, pickerPath, pickerRefresh]);
+
+  const openDirectoryPicker = () => {
+    setPickerPath(targetPath.trim() && targetPath.trim().startsWith('/') ? targetPath.trim() : '/home');
+    setNewFolderName('');
+    setPickerError('');
+    setDirectoryPickerOpen(true);
+  };
+
+  const createFolder = async () => {
+    const name = newFolderName.trim();
+    if (!name) {
+      setPickerError('Введите имя нового каталога.');
+      return;
+    }
+    if (name.includes('/') || name === '.' || name === '..') {
+      setPickerError('Имя каталога не должно содержать / или ссылаться на родительский каталог.');
+      return;
+    }
+    setCreatingFolder(true);
+    setPickerError('');
+    try {
+      const folderPath = `${pickerPath.replace(/\/+$/, '')}/${name}`.replace(/^\/+/, '/');
+      const result = await api.createLocalDirectory(folderPath);
+      setPickerPath(result.path);
+      setPickerDirectories(current => [...current, { name, path: result.path }].sort((left, right) => left.name.localeCompare(right.name, 'ru')));
+      setNewFolderName('');
+    } catch (createError) {
+      setPickerError(createError instanceof Error ? createError.message : 'Не удалось создать каталог.');
+    } finally {
+      setCreatingFolder(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -111,6 +169,9 @@ export const RecoveryPage: React.FC = () => {
   };
 
   const parentPath = currentPath.split('/').slice(0, -1).join('/');
+  const parentPickerPath = pickerPath === '/'
+    ? '/'
+    : pickerPath.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
 
   return (
     <div className="space-y-6">
@@ -126,13 +187,22 @@ export const RecoveryPage: React.FC = () => {
         <label htmlFor="restore-target" className="block text-sm font-medium text-slate-700 mb-1.5">
           Каталог на этом компьютере для восстановления
         </label>
-        <input
-          id="restore-target"
-          value={targetPath}
-          onChange={event => setTargetPath(event.target.value)}
-          placeholder="/home/user/restored"
-          className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none"
-        />
+        <div className="flex gap-2">
+          <input
+            id="restore-target"
+            value={targetPath}
+            onChange={event => setTargetPath(event.target.value)}
+            placeholder="/home/user/restored"
+            className="min-w-0 flex-1 px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none"
+          />
+          <button
+            type="button"
+            onClick={openDirectoryPicker}
+            className="shrink-0 rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700 hover:bg-slate-200"
+          >
+            <i className="fa-solid fa-folder-open mr-1"></i>Выбрать
+          </button>
+        </div>
         <p className="text-xs text-slate-500 mt-1.5">Каталог должен быть пустым. Это предотвращает случайную перезапись существующих файлов.</p>
       </section>
 
@@ -213,6 +283,139 @@ export const RecoveryPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      {directoryPickerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          onMouseDown={event => {
+            if (event.target === event.currentTarget) setDirectoryPickerOpen(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restore-directory-picker-title"
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-xl bg-white shadow-xl"
+          >
+            <header className="border-b border-slate-200 p-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 id="restore-directory-picker-title" className="font-semibold text-slate-800">Выбор каталога восстановления</h3>
+                  <p className="mt-1 break-all font-mono text-xs text-slate-500">{pickerPath}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDirectoryPickerOpen(false)}
+                  aria-label="Закрыть выбор каталога"
+                  className="rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-100"
+                >
+                  <i className="fa-solid fa-xmark"></i>
+                </button>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPickerPath(parentPickerPath)}
+                  disabled={pickerPath === '/'}
+                  className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                >
+                  <i className="fa-solid fa-arrow-up mr-1"></i>На уровень выше
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerPath('/home')}
+                  disabled={pickerPath === '/home'}
+                  className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                >
+                  Домашние каталоги (/home)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerPath('/')}
+                  disabled={pickerPath === '/'}
+                  className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                >
+                  Корень файловой системы (/)
+                </button>
+              </div>
+            </header>
+
+            <div className="border-b border-slate-100 p-4">
+              <label htmlFor="new-recovery-folder" className="mb-1.5 block text-xs font-medium text-slate-600">
+                Создать новый каталог внутри выбранного
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="new-recovery-folder"
+                  value={newFolderName}
+                  onChange={event => setNewFolderName(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') void createFolder();
+                  }}
+                  placeholder="Имя каталога"
+                  disabled={pickerLoading || Boolean(pickerError) || creatingFolder}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => void createFolder()}
+                  disabled={pickerLoading || Boolean(pickerError) || creatingFolder || !newFolderName.trim()}
+                  className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                >
+                  <i className="fa-solid fa-folder-plus mr-1"></i>{creatingFolder ? 'Создание…' : 'Создать'}
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              {pickerError ? (
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                  <p>{pickerError}</p>
+                  <button type="button" onClick={() => setPickerRefresh(refresh => refresh + 1)} className="mt-2 font-medium underline">
+                    Повторить загрузку
+                  </button>
+                </div>
+              ) : pickerLoading ? (
+                <p className="p-8 text-center text-sm text-slate-500">Загрузка каталогов…</p>
+              ) : pickerDirectories.length === 0 ? (
+                <p className="p-8 text-center text-sm text-slate-500">В этом каталоге нет вложенных папок.</p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {pickerDirectories.map(directory => (
+                    <button
+                      type="button"
+                      key={directory.path}
+                      onClick={() => setPickerPath(directory.path)}
+                      className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm text-slate-700 hover:bg-blue-50"
+                    >
+                      <i className="fa-solid fa-folder text-amber-500"></i>
+                      <span className="break-all">{directory.name}</span>
+                      <i className="fa-solid fa-chevron-right ml-auto text-xs text-slate-400"></i>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4">
+              <button type="button" onClick={() => setDirectoryPickerOpen(false)} className="rounded-lg bg-slate-100 px-4 py-2 text-sm text-slate-700 hover:bg-slate-200">
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetPath(pickerPath);
+                  setDirectoryPickerOpen(false);
+                }}
+                disabled={pickerLoading || Boolean(pickerError) || pickerPath === '/'}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                Выбрать этот каталог
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

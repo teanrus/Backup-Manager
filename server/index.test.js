@@ -609,6 +609,22 @@ test('local directory picker lists directories and resolves symlink paths', asyn
   const symlinkResponse = await apiRequest(`${baseUrl}/api/directories?path=${encodeURIComponent(symlinkPath)}`);
   assert.equal(symlinkResponse.status, 200);
   assert.equal((await symlinkResponse.json()).path, path.join(pickerRoot, 'Documents'));
+
+  const createdDirectoryPath = path.join(pickerRoot, 'New folder');
+  const createResponse = await apiRequest(`${baseUrl}/api/directories`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: createdDirectoryPath }),
+  });
+  assert.equal(createResponse.status, 200);
+  assert.deepEqual(await createResponse.json(), { path: createdDirectoryPath });
+  assert.equal((await stat(createdDirectoryPath)).isDirectory(), true);
+
+  assert.equal((await apiRequest(`${baseUrl}/api/directories`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: createdDirectoryPath }),
+  })).status, 409);
 });
 
 test('direct-copy source size calculates regular files in selected directories', async () => {

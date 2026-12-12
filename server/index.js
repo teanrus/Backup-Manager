@@ -1907,6 +1907,47 @@ async function listLocalDirectories(requestedPath) {
   return { path: directoryPath, directories };
 }
 
+async function createLocalDirectory(requestedPath) {
+  if (typeof requestedPath !== 'string' || !path.isAbsolute(requestedPath) ||
+      requestedPath.length > 4096 || requestedPath.includes('\0')) {
+    const error = new Error('Путь должен быть допустимым абсолютным путём.');
+    error.status = 400;
+    throw error;
+  }
+  const directoryPath = path.resolve(requestedPath);
+  if (directoryPath === path.parse(directoryPath).root) {
+    const error = new Error('Нельзя создать каталог в корне файловой системы.');
+    error.status = 400;
+    throw error;
+  }
+  const parentPath = path.dirname(directoryPath);
+  const resolvedParent = await realpath(parentPath);
+  if (!(await stat(resolvedParent)).isDirectory()) {
+    const error = new Error('Родительский каталог не существует или недоступен.');
+    error.status = 400;
+    throw error;
+  }
+  assertSeparatePaths(directoryPath, path.resolve(state.smbConfig.mountPoint));
+  try {
+    await mkdir(directoryPath);
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      const existingError = new Error('Каталог с таким именем уже существует.');
+      existingError.status = 409;
+      throw existingError;
+    }
+    throw error;
+  }
+  const resolvedPath = await realpath(directoryPath);
+  if (resolvedPath !== directoryPath) {
+    await rm(directoryPath, { recursive: true, force: true });
+    const error = new Error('Каталог не должен проходить через символическую ссылку.');
+    error.status = 400;
+    throw error;
+  }
+  return { path: directoryPath };
+}
+
 const directCopyStatuses = new Map();
 
 function requireAbsoluteSource(sourcePath) {
@@ -2377,6 +2418,11 @@ async function handleRequest(request, response) {
     }
     if (request.method === 'GET' && url.pathname === '/api/directories') {
       return sendJson(response, 200, await listLocalDirectories(url.searchParams.get('path')));
+    }
+    if (request.method === 'POST' && url.pathname === '/api/directories') {
+      const body = await readJson(request);
+      const directoryPath = requireString(body.path, 'путь к каталогу', 4096);
+      return sendJson(response, 200, await createLocalDirectory(directoryPath));
     }
 
     if (request.method === 'POST' && url.pathname === '/api/jobs') {

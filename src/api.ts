@@ -206,6 +206,11 @@ export const api = {
     request<{ path: string; directories: LocalDirectory[] }>(
       `/api/directories?path=${encodeURIComponent(directoryPath)}`,
     ),
+  createLocalDirectory: (directoryPath: string) =>
+    request<{ path: string }>('/api/directories', {
+      method: 'POST',
+      body: JSON.stringify({ path: directoryPath }),
+    }),
   getSourceSize: (sources: string[]) =>
     request<{ bytes: number; files: number }>('/api/direct-copy/source-size', {
       method: 'POST',
