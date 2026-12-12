@@ -13,6 +13,7 @@ export interface BackupSettings {
   retries: number;
   notifyEmail: string;
   notifyLevel: 'all' | 'warnings_errors' | 'errors_only';
+  smtpEnabled: boolean;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -21,6 +22,12 @@ export interface BackupSettings {
   smtpPasswordConfigured?: boolean;
   smtpAvailable?: boolean;
   smtpUnavailableReason?: string;
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  webhookSecret: string;
+  webhookSecretConfigured?: boolean;
+  hookEnabled: boolean;
+  hookScriptPath: string;
   logRetention: number;
   parallelJobs: number;
 }
@@ -42,7 +49,7 @@ export interface SettingsExport {
   format: 'backup-manager-settings';
   version: 1;
   exportedAt: string;
-  settings: Omit<BackupSettings, 'smtpPassword'>;
+  settings: Omit<BackupSettings, 'smtpPassword' | 'webhookSecret'>;
   smbConfig: Omit<SMBConfig, 'password'> & { password: '' };
   jobs: Array<Pick<
     BackupJob,
@@ -197,6 +204,8 @@ export const api = {
       body: JSON.stringify(settings),
     }),
   testEmail: () => request<{ ok: boolean }>('/api/settings/test-email', { method: 'POST' }),
+  testWebhook: () => request<{ ok: boolean }>('/api/settings/test-webhook', { method: 'POST' }),
+  testHook: () => request<{ ok: boolean }>('/api/settings/test-hook', { method: 'POST' }),
   checkForUpdate: () => request<UpdateInfo>('/api/updates'),
   installUpdate: () => request<UpdateInstallStatus>('/api/updates/install', { method: 'POST' }),
   getUpdateStatus: () => request<UpdateInstallStatus>('/api/updates/status'),

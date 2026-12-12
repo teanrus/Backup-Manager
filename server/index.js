@@ -90,11 +90,17 @@ const defaultState = () => ({
     retries: 3,
     notifyEmail: '',
     notifyLevel: 'warnings_errors',
+    smtpEnabled: false,
     smtpHost: '',
     smtpPort: 587,
     smtpSecure: false,
     smtpUsername: '',
     smtpPassword: '',
+    webhookEnabled: false,
+    webhookUrl: '',
+    webhookSecret: '',
+    hookEnabled: false,
+    hookScriptPath: '',
     logRetention: 30,
     parallelJobs: 1,
   },
@@ -124,6 +130,18 @@ async function loadState() {
         : saved.settings?.notifyOnError === false
           ? 'errors_only'
           : 'warnings_errors';
+      stateNeedsMigration = true;
+    }
+    if (typeof saved.settings?.smtpEnabled !== 'boolean') {
+      loadedState.settings.smtpEnabled = Boolean(saved.settings?.notifyEmail && saved.settings?.smtpHost);
+      stateNeedsMigration = true;
+    }
+    if (typeof saved.settings?.webhookEnabled !== 'boolean') {
+      loadedState.settings.webhookEnabled = false;
+      stateNeedsMigration = true;
+    }
+    if (typeof saved.settings?.hookEnabled !== 'boolean') {
+      loadedState.settings.hookEnabled = false;
       stateNeedsMigration = true;
     }
     delete loadedState.settings.notifyOnError;
@@ -251,6 +269,8 @@ function publicState() {
     settings: {
       ...state.settings,
       smtpPassword: '',
+      webhookSecret: '',
+      webhookSecretConfigured: Boolean(state.settings.webhookSecret),
       smtpPasswordConfigured: Boolean(state.settings.smtpPassword),
       smtpAvailable: Boolean(nodemailer),
       smtpUnavailableReason,
@@ -288,6 +308,14 @@ function notificationMatches(level, message, jobName) {
   return notifyLevel === 'all' ||
     (notifyLevel === 'warnings_errors' && ['warning', 'error'].includes(level)) ||
     (notifyLevel === 'errors_only' && level === 'error');
+}
+
+function sanitizeNotificationError(message, settings) {
+  let safeMessage = message || 'Неизвестная ошибка.';
+  for (const secret of [settings.smtpPassword, settings.webhookSecret]) {
+    if (secret) safeMessage = safeMessage.replaceAll(secret, '[секрет скрыт]');
+  }
+  return safeMessage;
 }
 
 function formatOperationNotification(level, message, jobName) {
@@ -330,6 +358,7 @@ async function sendEmailNotification(subject, text) {
     throw error;
   }
   const settings = state.settings;
+  if (!settings.smtpEnabled) throw new Error('Канал SMTP отключён.');
   if (!settings.notifyEmail || !settings.smtpHost) {
     throw new Error('Укажите адрес получателя и SMTP-сервер в настройках.');
   }
@@ -357,18 +386,125 @@ async function sendEmailNotification(subject, text) {
   }
 }
 
+async function sendWebhookNotification(level, message, jobName, subject, text) {
+  const settings = state.settings;
+  if (!settings.webhookEnabled) throw new Error('Канал Webhook отключён.');
+  if (!settings.webhookUrl) throw new Error('Укажите адрес Webhook.');
+  let url;
+  try {
+    url = new URL(settings.webhookUrl);
+  } catch {
+    throw new Error('Укажите корректный адрес Webhook.');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Webhook поддерживает только HTTP(S).');
+  const payload = {
+    source: 'backup-manager',
+    hostname: os.hostname(),
+    timestamp: new Date().toISOString(),
+    level,
+    status: level,
+    message,
+    jobName: jobName || null,
+    subject,
+    text,
+  };
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Backup-Manager',
+        ...(settings.webhookSecret ? { 'X-Backup-Manager-Secret': settings.webhookSecret } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Webhook вернул HTTP ${response.status}.`);
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function sendHookNotification(level, message, jobName, subject, text) {
+  const settings = state.settings;
+  if (!settings.hookEnabled) throw new Error('Локальный hook-скрипт отключён.');
+  if (!settings.hookScriptPath || !path.isAbsolute(settings.hookScriptPath)) {
+    throw new Error('Укажите абсолютный путь к локальному hook-скрипту.');
+  }
+  const payload = JSON.stringify({
+    source: 'backup-manager',
+    hostname: os.hostname(),
+    timestamp: new Date().toISOString(),
+    level,
+    status: level,
+    message,
+    jobName: jobName || null,
+    subject,
+    text,
+  });
+  await new Promise((resolve, reject) => {
+    const child = spawn(settings.hookScriptPath, [], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        BACKUP_MANAGER_LEVEL: level,
+        BACKUP_MANAGER_JOB_NAME: jobName || '',
+        BACKUP_MANAGER_HOSTNAME: os.hostname(),
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 20000);
+    child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+    child.once('error', error => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.once('close', code => {
+      clearTimeout(timeout);
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(new Error(`Hook-скрипт завершился с кодом ${code}${stderr.trim() ? `: ${stderr.trim()}` : '.'}`));
+    });
+    child.stdin.end(payload);
+  });
+}
+
 async function addLog(level, message, jobName) {
   await persistLog(level, message, jobName);
-  if (!nodemailer || !notificationMatches(level, message, jobName) || !state.settings.notifyEmail || !state.settings.smtpHost) return;
+  if (!notificationMatches(level, message, jobName)) return;
+  const settings = state.settings;
+  if (!settings.smtpEnabled && !settings.webhookEnabled && !settings.hookEnabled) return;
   const notification = formatOperationNotification(level, message, jobName);
-  void sendEmailNotification(notification.subject, notification.text)
-    .catch(error => {
-      const safeMessage = state.settings.smtpPassword
-        ? error.message.replaceAll(state.settings.smtpPassword, '[пароль скрыт]')
-        : error.message;
-      return persistLog('warning', `Не удалось отправить email-уведомление: ${safeMessage}`, jobName)
-        .catch(logError => console.error('Failed to record email notification error:', logError));
-    });
+  const deliveries = [];
+  if (settings.smtpEnabled) {
+    deliveries.push(
+      settings.notifyEmail && settings.smtpHost
+        ? sendEmailNotification(notification.subject, notification.text)
+          .catch(error => persistLog('warning', `Не удалось отправить email-уведомление: ${sanitizeNotificationError(error.message, settings)}`, jobName)
+            .catch(logError => console.error('Failed to record email notification error:', logError)))
+        : Promise.resolve(),
+    );
+  }
+  if (settings.webhookEnabled) {
+    deliveries.push(
+      sendWebhookNotification(level, message, jobName, notification.subject, notification.text)
+        .catch(error => persistLog('warning', `Не удалось отправить webhook-уведомление: ${sanitizeNotificationError(error.message, settings)}`, jobName)
+          .catch(logError => console.error('Failed to record webhook notification error:', logError))),
+    );
+  }
+  if (settings.hookEnabled) {
+    deliveries.push(
+      sendHookNotification(level, message, jobName, notification.subject, notification.text)
+        .catch(error => persistLog('warning', `Не удалось выполнить локальный hook-уведомлений: ${sanitizeNotificationError(error.message, settings)}`, jobName)
+          .catch(logError => console.error('Failed to record hook notification error:', logError))),
+    );
+  }
+  void Promise.allSettled(deliveries);
 }
 
 for (const job of interruptedJobs) {
@@ -504,6 +640,9 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
   const smtpUsername = typeof body.smtpUsername === 'string' ? body.smtpUsername.trim() : '';
   const submittedSmtpPassword = typeof body.smtpPassword === 'string' ? body.smtpPassword : '';
   const notifyEmail = typeof body.notifyEmail === 'string' ? body.notifyEmail.trim() : '';
+  const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : '';
+  const submittedWebhookSecret = typeof body.webhookSecret === 'string' ? body.webhookSecret : '';
+  const hookScriptPath = typeof body.hookScriptPath === 'string' ? body.hookScriptPath.trim() : '';
   if (body.notifyLevel !== undefined && !['all', 'warnings_errors', 'errors_only'].includes(body.notifyLevel)) {
     const error = new Error('Выберите режим email-уведомлений.');
     error.status = 400;
@@ -521,6 +660,17 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
       : body.notifyOnError === false
         ? 'errors_only'
         : 'warnings_errors';
+  for (const [field, label] of [
+    ['smtpEnabled', 'SMTP'],
+    ['webhookEnabled', 'Webhook'],
+    ['hookEnabled', 'локального hook'],
+  ]) {
+    if (body[field] !== undefined && typeof body[field] !== 'boolean') {
+      const error = new Error(`Параметр включения канала ${label} должен быть логическим значением.`);
+      error.status = 400;
+      throw error;
+    }
+  }
   const settings = {
     compression: Boolean(body.compression),
     deleteExtra: Boolean(body.deleteExtra),
@@ -534,6 +684,9 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
     retries: Number(body.retries),
     notifyEmail,
     notifyLevel,
+    smtpEnabled: body.smtpEnabled === undefined
+      ? Boolean(notifyEmail && typeof body.smtpHost === 'string' && body.smtpHost.trim())
+      : Boolean(body.smtpEnabled),
     smtpHost,
     smtpPort: Number(body.smtpPort ?? 587),
     smtpSecure: Boolean(body.smtpSecure),
@@ -545,6 +698,15 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
           ? state.settings.smtpPassword
           : ''
       ),
+    webhookEnabled: Boolean(body.webhookEnabled),
+    webhookUrl,
+    webhookSecret: submittedWebhookSecret || (
+      preserveSmtpPassword && webhookUrl === state.settings.webhookUrl
+        ? (state.settings.webhookSecret || '')
+        : ''
+    ),
+    hookEnabled: Boolean(body.hookEnabled),
+    hookScriptPath,
     logRetention: Number(body.logRetention),
     parallelJobs: Number(body.parallelJobs),
   };
@@ -556,6 +718,9 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
   if (smtpHost.length > 253 || /[\s\r\n/]/.test(smtpHost) ||
       smtpUsername.length > 256 || /[\r\n]/.test(smtpUsername) ||
       submittedSmtpPassword.length > 1024 || /[\r\n]/.test(submittedSmtpPassword) ||
+      webhookUrl.length > 2048 || /[\r\n\0]/.test(webhookUrl) ||
+      submittedWebhookSecret.length > 1024 || /[\r\n\0]/.test(submittedWebhookSecret) ||
+      hookScriptPath.length > 4096 || /[\r\n\0]/.test(hookScriptPath) ||
       !Number.isInteger(settings.smtpPort) || settings.smtpPort < 1 || settings.smtpPort > 65535 ||
       !['all', 'warnings_errors', 'errors_only'].includes(settings.notifyLevel) ||
       !Number.isSafeInteger(settings.bandwidthLimit) || settings.bandwidthLimit < 0 || settings.bandwidthLimit > 1000000 ||
@@ -564,6 +729,24 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
       !Number.isInteger(settings.logRetention) || settings.logRetention < 1 || settings.logRetention > 3650 ||
       !Number.isInteger(settings.parallelJobs) || settings.parallelJobs !== 1) {
     const error = new Error('Проверьте SMTP-параметры, ограничение скорости, количество попыток и срок хранения журналов.');
+    error.status = 400;
+    throw error;
+  }
+  if (settings.webhookEnabled) {
+    let webhookProtocol;
+    try {
+      webhookProtocol = new URL(settings.webhookUrl).protocol;
+    } catch {
+      webhookProtocol = '';
+    }
+    if (!['http:', 'https:'].includes(webhookProtocol)) {
+      const error = new Error('Укажите корректный HTTP(S)-адрес Webhook.');
+      error.status = 400;
+      throw error;
+    }
+  }
+  if (settings.hookEnabled && !path.isAbsolute(settings.hookScriptPath)) {
+    const error = new Error('Путь к локальному hook-скрипту должен быть абсолютным.');
     error.status = 400;
     throw error;
   }
@@ -2249,7 +2432,7 @@ async function handleRequest(request, response) {
       return sendJson(response, 200, { ok: true, deletedCount });
     }
     if (request.method === 'GET' && url.pathname === '/api/settings/export') {
-      const { smtpPassword, ...settings } = state.settings;
+      const { smtpPassword, webhookSecret, ...settings } = state.settings;
       return sendJson(response, 200, {
         format: 'backup-manager-settings',
         version: 1,
@@ -2350,6 +2533,26 @@ async function handleRequest(request, response) {
       await sendEmailNotification(
         'Проверка настроек SMTP',
         'Тестовое сообщение Backup Manager. Если вы его получили, настройки SMTP работают.',
+      );
+      return sendJson(response, 200, { ok: true });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/settings/test-webhook') {
+      await sendWebhookNotification(
+        'success',
+        'Тестовое уведомление Backup Manager.',
+        null,
+        'Проверка настроек Webhook',
+        'Тестовое сообщение Backup Manager. Если endpoint получил запрос, настройки Webhook работают.',
+      );
+      return sendJson(response, 200, { ok: true });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/settings/test-hook') {
+      await sendHookNotification(
+        'success',
+        'Тестовое уведомление Backup Manager.',
+        null,
+        'Проверка локального hook-скрипта',
+        'Тестовое сообщение Backup Manager. Если скрипт завершился успешно, настройки hook работают.',
       );
       return sendJson(response, 200, { ok: true });
     }

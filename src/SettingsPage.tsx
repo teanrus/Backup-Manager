@@ -15,6 +15,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [testingEmail, setTestingEmail] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [testingHook, setTestingHook] = useState(false);
   const [emailMessage, setEmailMessage] = useState('');
   const [transferError, setTransferError] = useState('');
 
@@ -55,6 +57,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
     }
   };
 
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    setEmailMessage('');
+    setTransferError('');
+    try {
+      if (!await onSave(settings)) return;
+      setDirty(false);
+      setSaved(true);
+      await api.testWebhook();
+      setEmailMessage('Тестовый запрос Webhook отправлен.');
+    } catch (error) {
+      setTransferError(error instanceof Error ? error.message : 'Не удалось проверить Webhook.');
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
+  const handleTestHook = async () => {
+    setTestingHook(true);
+    setEmailMessage('');
+    setTransferError('');
+    try {
+      if (!await onSave(settings)) return;
+      setDirty(false);
+      setSaved(true);
+      await api.testHook();
+      setEmailMessage('Локальный hook-скрипт выполнен.');
+    } catch (error) {
+      setTransferError(error instanceof Error ? error.message : 'Не удалось выполнить hook-скрипт.');
+    } finally {
+      setTestingHook(false);
+    }
+  };
+
   const handleExport = async () => {
     setTransferError('');
     try {
@@ -79,7 +115,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
     try {
       const imported = JSON.parse(await file.text());
       if (!window.confirm(
-        'Импорт заменит общие настройки, конфигурацию SMB и список заданий. Пароли SMB и SMTP не включены в файл — их потребуется ввести повторно. Продолжить?',
+        'Импорт заменит общие настройки, конфигурацию SMB и список заданий. Пароли SMB и SMTP, а также секрет Webhook не включены в файл — их потребуется ввести повторно. Продолжить?',
       )) return;
       if (await onImport(imported)) setEmailMessage('Настройки и задания импортированы.');
     } catch (error) {
@@ -255,6 +291,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
           <i className="fa-solid fa-envelope text-blue-600"></i>
           Email-уведомления
         </h3>
+        {toggle(
+          'Включить SMTP',
+          settings.smtpEnabled,
+          () => update({ smtpEnabled: !settings.smtpEnabled }),
+          'Отправлять письма с результатами резервного копирования.',
+          !smtpAvailable,
+        )}
+        <div className="mt-4">
+          <label htmlFor="notification-level" className="block text-sm font-medium text-slate-700 mb-1.5">Отправлять во включённые каналы</label>
+          <select
+            id="notification-level"
+            value={settings.notifyLevel}
+            onChange={event => update({ notifyLevel: event.target.value as BackupSettings['notifyLevel'] })}
+            className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+          >
+            <option value="all">Все результаты</option>
+            <option value="warnings_errors">Предупреждения и ошибки</option>
+            <option value="errors_only">Только ошибки</option>
+          </select>
+        </div>
         {!smtpAvailable && (
           <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-4" role="status">
             {savedSettings.smtpUnavailableReason || 'SMTP-уведомления недоступны на этой системе. Остальные функции приложения работают.'}
@@ -262,27 +318,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
         )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="notification-level" className="block text-sm font-medium text-slate-700 mb-1.5">Отправлять</label>
-            <select
-              id="notification-level"
-              value={settings.notifyLevel}
-              onChange={event => update({ notifyLevel: event.target.value as BackupSettings['notifyLevel'] })}
-              disabled={!smtpAvailable}
-              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
-            >
-              <option value="all">Все результаты</option>
-              <option value="warnings_errors">Предупреждения и ошибки</option>
-              <option value="errors_only">Только ошибки</option>
-            </select>
-          </div>
-          <div>
             <label htmlFor="notify-email" className="block text-sm font-medium text-slate-700 mb-1.5">Email администратора</label>
             <input
               id="notify-email"
               type="email"
               value={settings.notifyEmail}
               onChange={event => update({ notifyEmail: event.target.value })}
-              disabled={!smtpAvailable}
+              disabled={!smtpAvailable || !settings.smtpEnabled}
               placeholder="admin@example.org"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
@@ -294,7 +336,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               type="text"
               value={settings.smtpHost}
               onChange={event => update({ smtpHost: event.target.value })}
-              disabled={!smtpAvailable}
+              disabled={!smtpAvailable || !settings.smtpEnabled}
               placeholder="smtp.example.org"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
@@ -308,7 +350,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               max={65535}
               value={settings.smtpPort}
               onChange={event => update({ smtpPort: Number(event.target.value) })}
-              disabled={!smtpAvailable}
+              disabled={!smtpAvailable || !settings.smtpEnabled}
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
           </div>
@@ -319,7 +361,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               type="text"
               value={settings.smtpUsername}
               onChange={event => update({ smtpUsername: event.target.value })}
-              disabled={!smtpAvailable}
+              disabled={!smtpAvailable || !settings.smtpEnabled}
               autoComplete="username"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
             />
@@ -331,7 +373,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               type="password"
               value={settings.smtpPassword}
               onChange={event => update({ smtpPassword: event.target.value })}
-              disabled={!smtpAvailable}
+              disabled={!smtpAvailable || !settings.smtpEnabled}
               placeholder={settings.smtpPasswordConfigured ? 'Оставьте пустым, чтобы сохранить текущий' : 'Пароль SMTP'}
               autoComplete="new-password"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
@@ -343,7 +385,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
             type="checkbox"
             checked={settings.smtpSecure}
             onChange={event => update({ smtpSecure: event.target.checked })}
-            disabled={!smtpAvailable}
+            disabled={!smtpAvailable || !settings.smtpEnabled}
           />
           TLS при подключении (обычно порт 465; для 587 выключено)
         </label>
@@ -354,13 +396,100 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
           <button
             type="button"
             onClick={() => void handleTestEmail()}
-            disabled={!smtpAvailable || testingEmail || saving}
+            disabled={!smtpAvailable || !settings.smtpEnabled || testingEmail || saving}
             className="px-4 py-2 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 disabled:opacity-50"
           >
             {testingEmail ? 'Отправка…' : 'Сохранить и отправить тест'}
           </button>
           {emailMessage && <span role="status" className="text-sm text-green-700">{emailMessage}</span>}
         </div>
+      </section>
+
+      <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <h3 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
+          <i className="fa-solid fa-arrow-right-arrow-left text-blue-600"></i>
+          Webhook-уведомления
+        </h3>
+        {toggle(
+          'Включить Webhook',
+          settings.webhookEnabled,
+          () => update({ webhookEnabled: !settings.webhookEnabled }),
+          'Отправлять JSON POST-запросы в систему мониторинга или шлюз.',
+        )}
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="webhook-url" className="block text-sm font-medium text-slate-700 mb-1.5">URL Webhook</label>
+            <input
+              id="webhook-url"
+              type="url"
+              value={settings.webhookUrl}
+              onChange={event => update({ webhookUrl: event.target.value })}
+              disabled={!settings.webhookEnabled}
+              placeholder="https://monitoring.example.org/backup-manager"
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="webhook-secret" className="block text-sm font-medium text-slate-700 mb-1.5">Секретный заголовок (необязательно)</label>
+            <input
+              id="webhook-secret"
+              type="password"
+              value={settings.webhookSecret}
+              onChange={event => update({ webhookSecret: event.target.value })}
+              disabled={!settings.webhookEnabled}
+              placeholder={settings.webhookSecretConfigured ? 'Оставьте пустым, чтобы сохранить текущий' : 'Секрет для заголовка X-Backup-Manager-Secret'}
+              autoComplete="new-password"
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+            />
+          </div>
+        </div>
+        <p className="text-xs text-slate-500 mt-3">
+          Запрос содержит JSON с полями level, message, jobName, hostname и text. Секрет передаётся в заголовке X-Backup-Manager-Secret.
+        </p>
+        <button
+          type="button"
+          onClick={() => void handleTestWebhook()}
+          disabled={!settings.webhookEnabled || testingWebhook || saving}
+          className="mt-4 px-4 py-2 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 disabled:opacity-50"
+        >
+          {testingWebhook ? 'Отправка…' : 'Сохранить и отправить тест'}
+        </button>
+      </section>
+
+      <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <h3 className="font-semibold text-slate-800 mb-4 flex items-center gap-2">
+          <i className="fa-solid fa-terminal text-blue-600"></i>
+          Локальный hook-скрипт
+        </h3>
+        {toggle(
+          'Включить локальный hook',
+          settings.hookEnabled,
+          () => update({ hookEnabled: !settings.hookEnabled }),
+          'Передавать уведомление исполняемому локальному скрипту.',
+        )}
+        <div className="mt-4">
+          <label htmlFor="hook-script-path" className="block text-sm font-medium text-slate-700 mb-1.5">Абсолютный путь к скрипту</label>
+          <input
+            id="hook-script-path"
+            type="text"
+            value={settings.hookScriptPath}
+            onChange={event => update({ hookScriptPath: event.target.value })}
+            disabled={!settings.hookEnabled}
+            placeholder="/opt/backup-manager/notify.sh"
+            className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-mono"
+          />
+        </div>
+        <p className="text-xs text-slate-500 mt-3">
+          JSON уведомления передаётся скрипту через стандартный ввод. Также доступны переменные BACKUP_MANAGER_LEVEL, BACKUP_MANAGER_JOB_NAME и BACKUP_MANAGER_HOSTNAME. Скрипт должен завершаться кодом 0.
+        </p>
+        <button
+          type="button"
+          onClick={() => void handleTestHook()}
+          disabled={!settings.hookEnabled || testingHook || saving}
+          className="mt-4 px-4 py-2 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 disabled:opacity-50"
+        >
+          {testingHook ? 'Выполнение…' : 'Сохранить и выполнить тест'}
+        </button>
       </section>
 
       <section className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">

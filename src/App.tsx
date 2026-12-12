@@ -21,8 +21,11 @@ const emptyState: AppState = {
     compression: true, deleteExtra: false, verbose: false, inPlace: false, deleteDelay: false,
     excludeLargeFiles: false, maxFileSizeMB: 50, excludePatterns: [],
     bandwidthLimit: 0, retries: 3,
-    notifyEmail: '', notifyLevel: 'warnings_errors', smtpHost: '', smtpPort: 587, smtpSecure: false,
-    smtpUsername: '', smtpPassword: '', smtpPasswordConfigured: false, logRetention: 30, parallelJobs: 1,
+    notifyEmail: '', notifyLevel: 'warnings_errors', smtpEnabled: false, smtpHost: '', smtpPort: 587, smtpSecure: false,
+    smtpUsername: '', smtpPassword: '', smtpPasswordConfigured: false,
+    webhookEnabled: false, webhookUrl: '', webhookSecret: '', webhookSecretConfigured: false,
+    hookEnabled: false, hookScriptPath: '',
+    logRetention: 30, parallelJobs: 1,
   },
   backend: { platform: 'unknown', canRunBackups: false },
 };
