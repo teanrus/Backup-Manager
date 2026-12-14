@@ -435,6 +435,23 @@ async function sendHookNotification(level, message, jobName, subject, text) {
   if (!settings.hookScriptPath || !path.isAbsolute(settings.hookScriptPath)) {
     throw new Error('Укажите абсолютный путь к локальному hook-скрипту.');
   }
+  let scriptInfo;
+  try {
+    scriptInfo = await stat(settings.hookScriptPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      throw new Error(`Локальный hook-скрипт не найден: ${settings.hookScriptPath}. Укажите путь к исполняемому файлу, а не к файлу журнала.`);
+    }
+    throw new Error(`Не удалось открыть локальный hook-скрипт ${settings.hookScriptPath}: ${error.message}`);
+  }
+  if (!scriptInfo.isFile()) {
+    throw new Error(`Локальный hook должен быть исполняемым файлом, а не каталогом или другим объектом: ${settings.hookScriptPath}`);
+  }
+  try {
+    await access(settings.hookScriptPath, constants.X_OK);
+  } catch {
+    throw new Error(`Локальный hook-скрипт не исполняется для пользователя службы: ${settings.hookScriptPath}`);
+  }
   const payload = JSON.stringify({
     source: 'backup-manager',
     hostname: os.hostname(),
@@ -463,7 +480,11 @@ async function sendHookNotification(level, message, jobName, subject, text) {
     child.stderr.on('data', chunk => { stderr += chunk.toString(); });
     child.once('error', error => {
       clearTimeout(timeout);
-      reject(error);
+      if (error.code === 'ENOENT') {
+        reject(new Error(`Не удалось запустить локальный hook-скрипт ${settings.hookScriptPath}: файл не найден или указанный в shebang интерпретатор отсутствует.`));
+      } else {
+        reject(error);
+      }
     });
     child.once('close', code => {
       clearTimeout(timeout);

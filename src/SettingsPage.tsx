@@ -479,6 +479,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
             className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-mono"
           />
         </div>
+        <p className="mt-2 text-xs text-slate-500">
+          Укажите исполняемый файл hook-скрипта, например <span className="font-mono">/opt/backup-manager/notify.sh</span>. Путь к журналу вроде <span className="font-mono">/var/log/backup-manager-notifications.jsonl</span> не является скриптом.
+        </p>
         <p className="text-xs text-slate-500 mt-3">
           JSON уведомления передаётся скрипту через стандартный ввод. Также доступны переменные BACKUP_MANAGER_LEVEL, BACKUP_MANAGER_JOB_NAME и BACKUP_MANAGER_HOSTNAME. Скрипт должен завершаться кодом 0.
         </p>
