@@ -75,4 +75,4 @@ export interface StorageEstimate {
   calculatedAt: string;
 }
 
-export type Page = 'dashboard' | 'jobs' | 'recovery' | 'direct-copy' | 'smb' | 'schedule' | 'logs' | 'diagnostics' | 'settings' | 'about';
+export type Page = 'dashboard' | 'jobs' | 'recovery' | 'direct-copy' | 'smb' | 'schedule' | 'logs' | 'diagnostics' | 'notifications' | 'settings' | 'about';

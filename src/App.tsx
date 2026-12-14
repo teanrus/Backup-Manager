@@ -7,6 +7,7 @@ import { SMBPage } from './SMBPage';
 import { SchedulePage } from './SchedulePage';
 import { LogsPage } from './LogsPage';
 import { SettingsPage } from './SettingsPage';
+import { NotificationSettingsPage } from './NotificationSettingsPage';
 import { AboutPage } from './AboutPage';
 import { RecoveryPage } from './RecoveryPage';
 import { DiagnosticsPage } from './DiagnosticsPage';
@@ -153,6 +154,8 @@ function App() {
             onImport={handleImportSettings}
           />
         );
+      case 'notifications':
+        return <NotificationSettingsPage settings={appState.settings} onSave={handleSaveSettings} />;
       case 'about':
         return <AboutPage />;
       default:

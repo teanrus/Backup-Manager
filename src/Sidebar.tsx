@@ -17,6 +17,7 @@ const menuItems: { page: Page; icon: string; label: string }[] = [
   { page: 'smb', icon: 'fa-server', label: 'SMB сервер' },
   { page: 'diagnostics', icon: 'fa-stethoscope', label: 'Диагностика' },
   { page: 'logs', icon: 'fa-file-lines', label: 'Журнал' },
+  { page: 'notifications', icon: 'fa-bell', label: 'Уведомления' },
   { page: 'settings', icon: 'fa-gear', label: 'Настройки' },
   { page: 'about', icon: 'fa-circle-info', label: 'О программе' },
 ];
