@@ -318,7 +318,7 @@ function sanitizeNotificationError(message, settings) {
   return safeMessage;
 }
 
-function formatOperationNotification(level, message, jobName) {
+function formatOperationNotification(level, message, jobName, timestamp) {
   const job = jobName ? state.jobs.find(item => item.name === jobName) : null;
   const statusLabels = { success: 'Успешно', warning: 'Предупреждение', error: 'Ошибка' };
   const jobTypes = {
@@ -335,7 +335,16 @@ function formatOperationNotification(level, message, jobName) {
           ? 'Резервная копия по SSH'
           : 'Резервная копия на USB'
   );
+  const executionTime = new Intl.DateTimeFormat('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(timestamp));
   const details = [
+    `Дата и время выполнения: ${executionTime}`,
     `Имя машины: ${os.hostname()}`,
     `Задание: ${job?.name || operationName}`,
     `Состав: ${job?.sourcePath || 'см. запись журнала ниже'}`,
@@ -386,7 +395,7 @@ async function sendEmailNotification(subject, text) {
   }
 }
 
-async function sendWebhookNotification(level, message, jobName, subject, text) {
+async function sendWebhookNotification(level, message, jobName, subject, text, timestamp) {
   const settings = state.settings;
   if (!settings.webhookEnabled) throw new Error('Канал Webhook отключён.');
   if (!settings.webhookUrl) throw new Error('Укажите адрес Webhook.');
@@ -400,7 +409,7 @@ async function sendWebhookNotification(level, message, jobName, subject, text) {
   const payload = {
     source: 'backup-manager',
     hostname: os.hostname(),
-    timestamp: new Date().toISOString(),
+    timestamp,
     level,
     status: level,
     message,
@@ -429,7 +438,7 @@ async function sendWebhookNotification(level, message, jobName, subject, text) {
   }
 }
 
-async function sendHookNotification(level, message, jobName, subject, text) {
+async function sendHookNotification(level, message, jobName, subject, text, timestamp) {
   const settings = state.settings;
   if (!settings.hookEnabled) throw new Error('Локальный hook-скрипт отключён.');
   if (!settings.hookScriptPath || !path.isAbsolute(settings.hookScriptPath)) {
@@ -455,7 +464,7 @@ async function sendHookNotification(level, message, jobName, subject, text) {
   const payload = JSON.stringify({
     source: 'backup-manager',
     hostname: os.hostname(),
-    timestamp: new Date().toISOString(),
+    timestamp,
     level,
     status: level,
     message,
@@ -496,11 +505,11 @@ async function sendHookNotification(level, message, jobName, subject, text) {
 }
 
 async function addLog(level, message, jobName) {
-  await persistLog(level, message, jobName);
+  const entry = await persistLog(level, message, jobName);
   if (!notificationMatches(level, message, jobName)) return;
   const settings = state.settings;
   if (!settings.smtpEnabled && !settings.webhookEnabled && !settings.hookEnabled) return;
-  const notification = formatOperationNotification(level, message, jobName);
+  const notification = formatOperationNotification(level, message, jobName, entry.timestamp);
   const deliveries = [];
   if (settings.smtpEnabled) {
     deliveries.push(
@@ -513,14 +522,14 @@ async function addLog(level, message, jobName) {
   }
   if (settings.webhookEnabled) {
     deliveries.push(
-      sendWebhookNotification(level, message, jobName, notification.subject, notification.text)
+      sendWebhookNotification(level, message, jobName, notification.subject, notification.text, entry.timestamp)
         .catch(error => persistLog('warning', `Не удалось отправить webhook-уведомление: ${sanitizeNotificationError(error.message, settings)}`, jobName)
           .catch(logError => console.error('Failed to record webhook notification error:', logError))),
     );
   }
   if (settings.hookEnabled) {
     deliveries.push(
-      sendHookNotification(level, message, jobName, notification.subject, notification.text)
+      sendHookNotification(level, message, jobName, notification.subject, notification.text, entry.timestamp)
         .catch(error => persistLog('warning', `Не удалось выполнить локальный hook-уведомлений: ${sanitizeNotificationError(error.message, settings)}`, jobName)
           .catch(logError => console.error('Failed to record hook notification error:', logError))),
     );

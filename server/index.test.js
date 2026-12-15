@@ -1984,6 +1984,7 @@ test('SMTP test and backup errors send email without exposing the SMTP password'
     ...initialSettings,
     notifyEmail: 'admin@example.org',
     notifyLevel: 'all',
+    smtpEnabled: true,
     smtpHost: '127.0.0.1',
     smtpPort: address.port,
     smtpSecure: false,
@@ -2041,6 +2042,7 @@ test('SMTP test and backup errors send email without exposing the SMTP password'
     assert.ok(smtp.messageCount >= 2, 'The failed backup should trigger an email notification.');
     const errorNotification = decodeSmtpMessage(smtp.messages.at(-1));
     assert.ok(errorNotification.includes(`Имя машины: ${os.hostname()}`));
+    assert.match(errorNotification, /Дата и время выполнения: \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}/);
     assert.ok(errorNotification.includes(`Задание: ${job.name}`));
     assert.ok(errorNotification.includes(`Состав: ${sourcePath}`));
     assert.ok(errorNotification.includes('Тип задания: Синхронизация'));
