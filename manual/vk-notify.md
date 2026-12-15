@@ -138,21 +138,23 @@ PEER_ID = 2000000123
 
 ### Получение правильного PEER_ID
 
-Это критически важный шаг! ID беседы у каждого участника свой. Нельзя брать peer_id из URL браузера — он работает только для вашего личного аккаунта.
+> [!IMPORTANT]
+> Не путайте личный диалог с сообществом и групповую беседу, созданную внутри сообщества. Для отправки уведомлений в групповой чат необходимо использовать `peer_id` этой беседы, полученный через VK API с ключом доступа сообщества. Не следует подставлять идентификатор личного диалога или идентификатор самого сообщества.
 
 Выполните в терминале Linux (подставив ваш ключ):
 
 ```bash
 curl -s -X POST "https://api.vk.com/method/messages.getConversations" \
   -d "access_token=ВАШ_КЛЮЧ_СООБЩЕСТВА" \
-  -d "count=200" -d "v=5.199" | \
-  python3 -c "import sys,json; d=json.load(sys.stdin); [print(i['conversation']['peer']['id'],'->',i['conversation'].get('chat',{}).get('title','?')) for i in d['response']['items']]"
+  -d "count=200" \
+  -d "v=5.199" | \
+python3 -c "import sys,json; d=json.load(sys.stdin); [print(i['conversation']['peer']['id'],'->',i['conversation'].get('chat_settings',{}).get('title','?')) for i in d.get('response',{}).get('items',[])]"
 ```
 Вы получите список вида:
 
 ```txt
-2000000014 -> ?
-231689367 -> ?
+2000000XXX -> Backup Manager
+231689XXX -> ?
 ```
 
 - Число с типом 2000000XXX — это ID беседы от имени сообщества (используйте его).
