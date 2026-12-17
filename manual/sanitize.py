@@ -1,202 +1,266 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-sanitize_for_windows.py — санитизация имён файлов/папок для совместимости с SMB/CIFS.
-Корректно работает с битыми (не-UTF8) именами.
+sanitize.py — безопасная подготовка имён файлов и каталогов для Windows/SMB.
 
-Использование:
-  ./sanitize_for_windows.py /путь/к/каталогу          # dry-run
-  ./sanitize_for_windows.py /путь/к/каталогу --apply  # реально переименовать
+По умолчанию применяются правила совместимости с Windows.
+Профиль --strict дополнительно заменяет символы ! и +.
+
+По умолчанию выполняется только DRY-RUN. Для переименования используйте --apply.
+Журнал JSONL создаётся в /tmp, если не указан параметр --log.
 """
 
-import os
-import sys
-import re
-import json
-import base64
 import argparse
+import base64
+import json
+import os
+import re
+import sys
 from datetime import datetime
 
-# Запрещённые символы Windows
-FORBIDDEN_CHARS = set('<>:"|?*')
-# Зарезервированные имена Windows (без учёта регистра, с любым расширением или без)
-RESERVED_RE = re.compile(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$', re.IGNORECASE)
+VERSION = "1.1"
+
+# Windows запрещает эти символы в компоненте имени файла.
+WINDOWS_FORBIDDEN = set('<>:"|?*')
+# Дополнительные символы необязательного строгого профиля.
+STRICT_EXTRA = set("!+")
+
+# Зарезервированные имена устройств Windows. Проверка без учёта регистра,
+# расширение также не делает такое имя допустимым.
+RESERVED_RE = re.compile(
+    r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|"
+    r"COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$",
+    re.IGNORECASE,
+)
+
+
+def decode_name(raw):
+    """Вернуть текстовое представление байтового имени."""
+    try:
+        return raw.decode("utf-8"), True
+    except UnicodeDecodeError:
+        pass
+
+    for encoding in ("cp1251", "cp866"):
+        try:
+            return raw.decode(encoding), False
+        except UnicodeDecodeError:
+            continue
+
+    # Latin-1 отображает любой байт; исходное имя всё равно будет
+    # преобразовано в корректную UTF-8-строку.
+    return raw.decode("latin-1"), False
+
+
+def display_name(raw):
+    """Человекочитаемое представление имени для терминала."""
+    text, valid_utf8 = decode_name(raw)
+    if valid_utf8:
+        return text
+    return f"<не-UTF-8: {text}>"
 
 
 def path_to_log(path_bytes):
-    """Путь (bytes) → строка для лога. Битые имена — в base64."""
+    """Однозначное представление пути в журнале новой версии."""
     try:
-        return path_bytes.decode('utf-8')
+        return "utf8:" + path_bytes.decode("utf-8")
     except UnicodeDecodeError:
-        return 'b64:' + base64.b64encode(path_bytes).decode('ascii')
+        return "b64:" + base64.b64encode(path_bytes).decode("ascii")
 
 
-def path_from_log(s):
-    """Обратное преобразование."""
-    if s.startswith('b64:'):
-        return base64.b64decode(s[4:])
-    return s.encode('utf-8')
+def windows_key(name_bytes):
+    """Ключ для проверки Windows-совместимых коллизий имён."""
+    decoded, _ = decode_name(name_bytes)
+    return decoded.rstrip(" .").casefold()
 
 
-def display_name(name_bytes):
-    """Человекочитаемое представление имени."""
-    try:
-        return name_bytes.decode('utf-8')
-    except UnicodeDecodeError:
-        for enc in ('cp1251', 'cp866'):
-            try:
-                return f"<{enc}: {name_bytes.decode(enc)}>"
-            except UnicodeDecodeError:
-                continue
-        return f"<invalid: {name_bytes.hex()}>"
-
-
-def decode_name(name_bytes):
+def sanitize_name(name_bytes, strict=False):
     """
-    Пытается декодировать имя.
-    Возвращает (decoded_str, is_valid_utf8).
+    Вернуть новое имя в UTF-8 bytes или None, если изменений не требуется.
+    Невалидные UTF-8-имена преобразуются в читаемое UTF-8-представление.
     """
-    try:
-        return name_bytes.decode('utf-8'), True
-    except UnicodeDecodeError:
-        pass
-    for enc in ('cp1251', 'cp866'):
-        try:
-            return name_bytes.decode(enc), False
-        except UnicodeDecodeError:
-            continue
-    # Крайний случай — latin-1 всегда декодирует любой байт
-    return name_bytes.decode('latin-1'), False
+    decoded, valid_utf8 = decode_name(name_bytes)
+    forbidden = WINDOWS_FORBIDDEN | (STRICT_EXTRA if strict else set())
 
+    changed = not valid_utf8
+    chars = []
 
-def sanitize_name(name_bytes):
-    """
-    Санитизирует имя файла/папки.
-    Возвращает новое имя в байтах, или None, если имя не нужно менять.
-    """
-    decoded, is_utf8 = decode_name(name_bytes)
-    changed = not is_utf8  # Если не UTF-8 — точно меняем
-
-    # 1. Заменяем запрещённые символы
-    new_chars = []
-    for ch in decoded:
-        if ch in FORBIDDEN_CHARS:
-            new_chars.append('_')
+    # Управляющие символы U+0000–U+001F запрещены Windows.
+    for char in decoded:
+        if char in forbidden or ord(char) < 32:
+            chars.append("_")
             changed = True
         else:
-            new_chars.append(ch)
-    new_name = ''.join(new_chars)
+            chars.append(char)
 
-    # 2. Убираем пробелы и точки с концов
-    stripped = new_name.rstrip(' .')
-    stripped = stripped.lstrip(' .')
-    if stripped != new_name:
-        changed = True
-        new_name = stripped
+    result = "".join(chars)
 
-    # 3. Если имя пустое
-    if not new_name:
-        new_name = '_'
+    # Windows игнорирует завершающие пробелы и точки.
+    trimmed = result.strip(" .")
+    if trimmed != result:
+        result = trimmed
         changed = True
 
-    # 4. Зарезервированные имена Windows
-    if RESERVED_RE.match(new_name):
-        new_name = '_' + new_name
+    if not result:
+        result = "_"
+        changed = True
+
+    if RESERVED_RE.match(result):
+        result = "_" + result
         changed = True
 
     if not changed:
         return None
 
-    return new_name.encode('utf-8')
+    return result.encode("utf-8")
 
 
-def get_unique_name(dir_bytes, base_name_bytes):
-    """Если имя занято, добавляет суффикс _1, _2, ..."""
-    candidate = base_name_bytes
-    counter = 1
-    while os.path.exists(os.path.join(dir_bytes, candidate)):
-        candidate = base_name_bytes + f'_{counter}'.encode('utf-8')
-        counter += 1
-    return candidate
+def append_jsonl(handle, entry):
+    handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    handle.flush()
+    os.fsync(handle.fileno())
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Санитизация имён для Windows/SMB')
-    parser.add_argument('target', help='Целевой каталог')
-    parser.add_argument('--apply', action='store_true', help='Реально переименовывать (по умолчанию dry-run)')
-    parser.add_argument('--log', help='Путь к файлу лога')
+    parser = argparse.ArgumentParser(
+        description="Санитизация имён файлов и каталогов для Windows/SMB"
+    )
+    parser.add_argument("target", help="Каталог, который требуется проверить")
+    parser.add_argument(
+        "--apply", action="store_true",
+        help="Выполнить переименование (без флага — только DRY-RUN)"
+    )
+    parser.add_argument("--strict", action="store_true",
+                        help="Дополнительно заменять ! и + на _")
+    parser.add_argument("--log", help="Путь к JSONL-журналу")
     args = parser.parse_args()
 
-    # Работаем с байтами — это надёжнее для битых имён
-    target = args.target.encode('utf-8') if isinstance(args.target, str) else args.target
-    target = os.path.abspath(target).rstrip(b'/')
-
+    target = os.path.abspath(os.fsencode(args.target))
     if not os.path.isdir(target):
-        print(f"Ошибка: {args.target} не является каталогом", file=sys.stderr)
-        sys.exit(1)
+        parser.error(f"'{args.target}' не является доступным каталогом")
 
-    log_path = args.log or f"/tmp/sanitize-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    log_path = args.log or f"/tmp/sanitize-{timestamp}.log"
+    mode = "apply" if args.apply else "dry-run"
 
-    print(f"=== Sanitize for Windows ===")
+    print("=== Sanitize Tools 1.1 ===")
     print(f"Цель: {args.target}")
+    print(f"Профиль: {'STRICT' if args.strict else 'WINDOWS-SAFE'}")
     print(f"Режим: {'ПРИМЕНЕНИЕ' if args.apply else 'DRY-RUN'}")
-    print(f"Лог: {log_path}")
-    print(f"============================\n")
+    print(f"Журнал: {log_path}")
+    print("==========================\n")
 
     renamed = 0
     skipped = 0
-    log_entries = []
+    failed = 0
+    operation_id = 0
 
-    # topdown=False — идём снизу вверх (сначала дети, потом родители)
-    for dirpath, dirnames, filenames in os.walk(target, topdown=False):
-        for name in dirnames + filenames:
-            old_path = os.path.join(dirpath, name)
-            new_name = sanitize_name(name)
-            if new_name is None:
-                skipped += 1
+    try:
+        log_handle = open(log_path, "w", encoding="utf-8")
+    except OSError as exc:
+        print(f"Не удалось создать журнал: {exc}", file=sys.stderr)
+        return 2
+
+    with log_handle:
+        append_jsonl(log_handle, {
+            "op": "meta",
+            "version": VERSION,
+            "mode": mode,
+            "profile": "strict" if args.strict else "windows-safe",
+            "target": path_to_log(target),
+            "created": datetime.now().astimezone().isoformat(),
+        })
+
+        # Снизу вверх: сначала содержимое, затем имена родительских каталогов.
+        for dirpath, dirnames, filenames in os.walk(target, topdown=False):
+            try:
+                occupied = {}
+                for existing_name in os.listdir(dirpath):
+                    key = windows_key(existing_name)
+                    occupied[key] = occupied.get(key, 0) + 1
+            except OSError as exc:
+                print(f"[ОШИБКА] Не удалось прочитать каталог "
+                      f"{display_name(dirpath)}: {exc}", file=sys.stderr)
+                failed += 1
                 continue
 
-            new_name = get_unique_name(dirpath, new_name)
-            new_path = os.path.join(dirpath, new_name)
+            for name in dirnames + filenames:
+                old_path = os.path.join(dirpath, name)
+                new_name = sanitize_name(name, strict=args.strict)
 
-            entry = {
-                'op': 'rename',
-                'old': path_to_log(old_path),
-                'new': path_to_log(new_path),
-                'old_display': display_name(name),
-                'new_display': display_name(new_name),
-            }
-            log_entries.append(entry)
+                if new_name is None:
+                    skipped += 1
+                    continue
 
-            action = 'RENAME' if args.apply else 'WOULD RENAME'
-            print(f"[{action}]")
-            print(f"  Старое: {display_name(old_path)}")
-            print(f"  Новое:  {display_name(new_path)}")
-            print()
+                old_key = windows_key(name)
+                # Уменьшаем счётчик только для текущего элемента: в Linux
+                # могут существовать разные имена, совпадающие без учёта регистра.
+                occupied[old_key] -= 1
+                if occupied[old_key] <= 0:
+                    del occupied[old_key]
 
-            if args.apply:
-                try:
-                    os.rename(old_path, new_path)
+                candidate = new_name
+                counter = 1
+                while occupied.get(windows_key(candidate), 0) > 0:
+                    candidate = new_name + f"_{counter}".encode("utf-8")
+                    counter += 1
+
+                new_path = os.path.join(dirpath, candidate)
+                candidate_key = windows_key(candidate)
+                occupied[candidate_key] = occupied.get(candidate_key, 0) + 1
+                operation_id += 1
+
+                entry = {
+                    "op": "rename",
+                    "id": operation_id,
+                    "old": path_to_log(old_path),
+                    "new": path_to_log(new_path),
+                    "old_display": display_name(name),
+                    "new_display": display_name(candidate),
+                    "status": "planned",
+                }
+
+                print("[RENAME]" if args.apply else "[WOULD RENAME]")
+                print(f"  Старое: {display_name(name)}")
+                print(f"  Новое:  {display_name(candidate)}")
+
+                # Сначала фиксируем намерение на диске, затем выполняем rename.
+                append_jsonl(log_handle, entry)
+
+                if args.apply:
+                    try:
+                        os.rename(old_path, new_path)
+                        entry["status"] = "applied"
+                        renamed += 1
+                    except OSError as exc:
+                        entry["status"] = "failed"
+                        entry["error"] = str(exc)
+                        candidate_key = windows_key(candidate)
+                        occupied[candidate_key] -= 1
+                        if occupied[candidate_key] <= 0:
+                            del occupied[candidate_key]
+                        occupied[old_key] = occupied.get(old_key, 0) + 1
+                        failed += 1
+                        print(f"  ОШИБКА: {exc}", file=sys.stderr)
+                    append_jsonl(log_handle, entry)
+                else:
                     renamed += 1
-                except OSError as e:
-                    print(f"  ОШИБКА: {e}", file=sys.stderr)
-            else:
-                renamed += 1
+                print()
 
-    # Пишем лог (JSON Lines)
-    with open(log_path, 'w', encoding='utf-8') as f:
-        for entry in log_entries:
-            f.write(json.dumps(entry, ensure_ascii=False) + '\n')
-
-    print(f"============================")
-    print(f"К переименованию: {renamed}")
+    print("==========================")
+    print(f"{'Переименовано' if args.apply else 'К переименованию'}: {renamed}")
     print(f"Без изменений: {skipped}")
-    print(f"Лог сохранён: {log_path}")
+    print(f"Ошибок: {failed}")
+    print(f"Журнал: {log_path}")
 
-    if not args.apply and renamed > 0:
-        print(f"\n⚠ Это был DRY-RUN. Для применения:")
-        print(f"  {sys.argv[0]} \"{args.target}\" --apply --log \"{log_path}\"")
+    if not args.apply and renamed:
+        print("\nЭто был DRY-RUN. Для применения выполните:")
+        print(f'  "{sys.argv[0]}" "{args.target}" --apply'
+              + (" --strict" if args.strict else "")
+              + f' --log "{log_path}"')
+
+    return 1 if failed else 0
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    sys.exit(main())
