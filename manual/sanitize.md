@@ -195,8 +195,8 @@ python3 sanitize.py /путь/к/каталогу
 
 ```bash
 mkdir -p ~/sanitize && cd ~/sanitize
-wget -O sanitize.py https://github.com/teanrus/Backup-Manager/manual/sanitize.py
-wget -O rollback.py https://github.com/teanrus/Backup-Manager/manual/rollback.py
+wget -O sanitize.py https://raw.githubusercontent.com/teanrus/Backup-Manager/main/manual/sanitize.py
+wget -O rollback.py https://raw.githubusercontent.com/teanrus/Backup-Manager/main/manual/rollback.py
 chmod +x *.py
 
 # Сухой прогон
