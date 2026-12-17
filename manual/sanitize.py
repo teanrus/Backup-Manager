@@ -26,7 +26,6 @@ WINDOWS_FORBIDDEN = set('<>:"|?*')
 STRICT_EXTRA = set("!+")
 
 # Зарезервированные имена устройств Windows. Проверка без учёта регистра,
-# расширение также не делает такое имя допустимым.
 RESERVED_RE = re.compile(
     r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|"
     r"COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$",
