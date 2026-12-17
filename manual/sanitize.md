@@ -194,21 +194,22 @@ python3 sanitize.py /путь/к/каталогу
 ## Пример полного цикла
 
 ```bash
-# 1. Проверить каталог
-./sanitize.py "$HOME/test_sanitize"
+mkdir -p ~/sanitize && cd ~/sanitize
+wget -O sanitize.py https://github.com/teanrus/Backup-Manager/manual/sanitize.py
+wget -O rollback.py https://github.com/teanrus/Backup-Manager/manual/rollback.py
+chmod +x *.py
 
-# 2. Посмотреть созданный журнал в /tmp
-ls -lt /tmp/sanitize-*.log
+# Сухой прогон
+./sanitize.py /Путь/к/каталогу
 
-# 3. Выполнить обработку, указав отдельный журнал
-./sanitize.py "$HOME/test_sanitize" --apply \
-  --log /tmp/sanitize-test-apply.log
+# Если всё ок — применение
+./sanitize.py /Путь/к/каталогу --apply --log ~/sanitize/apply.log
 
-# 4. Проверить план отката
-./rollback.py /tmp/sanitize-test-apply.log
+# План отката
+./rollback.py ~/sanitize/apply.log > ~/sanitize/rollback-plan.txt
 
-# 5. При необходимости выполнить откат
-./rollback.py /tmp/sanitize-test-apply.log --apply
+# Откат (только если нужно)
+# ./rollback.py ~/sanitize/apply.log --apply
 ```
 
 > [!IMPORTANT]
