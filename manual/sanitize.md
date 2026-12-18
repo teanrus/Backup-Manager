@@ -106,15 +106,15 @@ python3 rollback.py /tmp/sanitize.log
 ```bash
 # 1. Подготовка рабочей директории и загрузка скриптов
 mkdir -p ~/sanitize && cd ~/sanitize
-wget -O sanitize.py https://raw.githubusercontent.com/teanrus/Backup-Manager/main/manual/sanitize.py
+wget -O sanitize-v1.6.py https://raw.githubusercontent.com/teanrus/Backup-Manager/main/manual/sanitize-v1.6.py
 wget -O rollback.py https://raw.githubusercontent.com/teanrus/Backup-Manager/main/manual/rollback.py
 chmod +x *.py
 
 # 2. Сухой прогон (DRY-RUN) — проверка того, что будет изменено, без реальных действий
-./sanitize.py /Путь/к/каталогу
+./sanitize-v1.6.py /Путь/к/каталогу
 
 # 3. Если всё ок — применение изменений с обязательной записью журнала
-./sanitize.py /Путь/к/каталогу --apply --log ~/sanitize/apply.log
+./sanitize-v1.6.py /Путь/к/каталогу --apply --log ~/sanitize/apply.log
 
 # 4. Просмотр плана отката (без выполнения, просто вывод в файл для аудита)
 ./rollback.py ~/sanitize/apply.log > ~/sanitize/rollback-plan.txt
