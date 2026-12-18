@@ -3,21 +3,6 @@
 """
 sanitize.py v1.6 — безопасная подготовка имён файлов и каталогов.
 Кроссплатформенная версия: Linux (Astra/РЕД ОС) + Windows 10/11.
-Добавлена функция отката (rollback) по журналу.
-Добавлено удаление orphan lock-файлов Office (--remove-orphans).
-
-В Linux работает с bytes (обрабатывает "битые" UTF-8/cp1251/cp866 имена).
-В Windows работает со строками (Unicode/UTF-16) и поддерживает длинные пути.
-
-Режимы:
-  - DRY-RUN (по умолчанию): показать, что будет переименовано.
-  - --apply: выполнить переименование.
-  - --rollback <log>: откатить переименования по журналу.
-
-Дополнительные профили:
-  - --strict: заменяет !+&;$`'# на _
-  - --no-commas: заменяет запятые на _ (без включения всего strict)
-  - --remove-orphans: удаляет временные lock-файлы Office (~$* и ~lock.*#)
 """
 import argparse
 import base64
@@ -31,19 +16,13 @@ from datetime import datetime
 VERSION = "1.6"
 IS_WINDOWS = sys.platform.startswith('win')
 
-# Windows запрещает эти символы в компоненте имени файла.
 WINDOWS_FORBIDDEN = set('<>:"|?*\\')
-# Дополнительные символы для --strict (опасны для shell и SMB).
 STRICT_EXTRA = set("!+&;$`'#")
-# Зарезервированные имена устройств Windows.
 RESERVED_RE = re.compile(
     r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|"
     r"COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$",
     re.IGNORECASE,
 )
-# Паттерны для orphan lock-файлов Office.
-# ~$filename.docx — Microsoft Office lock-файл
-# ~lock.filename.docx# — LibreOffice lock-файл
 ORPHAN_LOCK_RE = re.compile(
     r"^(?:~\$.*|~lock\..*#)$",
     re.IGNORECASE,
@@ -51,7 +30,8 @@ ORPHAN_LOCK_RE = re.compile(
 
 
 def get_safe_path(path_str):
-    """
+    # r""" предотвращает интерпретацию \U как Unicode-escape
+    r"""
     Для Windows добавляем префикс длинных путей \\?\ (или \\?\UNC\ для сетевых).
     Для Linux возвращаем абсолютный путь как есть.
     """
@@ -66,10 +46,7 @@ def get_safe_path(path_str):
 
 
 def decode_name(raw):
-    """
-    Linux: попытка декодировать bytes в str с fallback на cp1251/cp866/latin-1.
-    Windows: raw уже является str, просто возвращаем её.
-    """
+    """Linux: декодирование bytes в str. Windows: возврат str."""
     if IS_WINDOWS:
         return raw, True
     try:
@@ -85,11 +62,7 @@ def decode_name(raw):
 
 
 def display_name(raw):
-    """
-    Человекочитаемое представление имени для терминала.
-    Управляющие символы (CR, LF, TAB и т.п.) экранируются как <0xNN>,
-    чтобы не ломать вывод в терминале.
-    """
+    """Экранирование управляющих символов для безопасного вывода в терминал."""
     text, valid_utf8 = decode_name(raw)
     safe_chars = []
     for ch in text:
@@ -115,10 +88,7 @@ def path_to_log(path):
 
 
 def path_from_log(encoded):
-    """
-    Обратное преобразование: восстановить путь из журнала.
-    В Windows возвращает str, в Linux — bytes.
-    """
+    """Восстановление пути из журнала."""
     if encoded.startswith("utf8:"):
         text = encoded[len("utf8:"):]
         if IS_WINDOWS:
@@ -132,24 +102,19 @@ def path_from_log(encoded):
 
 
 def windows_key(name):
-    """Ключ для проверки Windows-совместимых коллизий имён (case-insensitive)."""
+    """Ключ для проверки коллизий имён (case-insensitive)."""
     decoded, _ = decode_name(name)
     return decoded.rstrip(" .").casefold()
 
 
 def is_orphan_lock(name):
-    """
-    Проверить, является ли имя временным lock-файлом Office.
-    Возвращает True для ~$*.docx и ~lock.*.docx#
-    """
+    """Проверка на временный lock-файл Office."""
     decoded, _ = decode_name(name)
     return bool(ORPHAN_LOCK_RE.match(decoded))
 
 
 def sanitize_name(name, strict=False, no_commas=False):
-    """
-    Вернуть новое имя (bytes для Linux, str для Windows) или None, если изменений не требуется.
-    """
+    """Возвращает новое имя или None, если изменений не требуется."""
     decoded, valid_utf8 = decode_name(name)
     forbidden = WINDOWS_FORBIDDEN.copy()
     if strict:
@@ -168,7 +133,6 @@ def sanitize_name(name, strict=False, no_commas=False):
             chars.append(char)
 
     result = "".join(chars)
-
     trimmed = result.strip(" .")
     if trimmed != result:
         result = trimmed
@@ -201,10 +165,7 @@ def append_jsonl(handle, entry):
 
 
 def rewrite_journal(log_path, entries):
-    """
-    Перезаписать журнал целиком обновлённым списком записей.
-    Используется при откате для обновления статусов.
-    """
+    """Атомарная перезапись журнала."""
     tmp_path = log_path + ".tmp"
     try:
         with open(tmp_path, "w", encoding="utf-8") as f:
@@ -227,10 +188,7 @@ def rewrite_journal(log_path, entries):
 
 
 def do_rollback(log_path, auto_yes=False):
-    """
-    Откатить переименования по журналу.
-    Возвращает код выхода: 0 — успех, 1 — были ошибки, 2 — журнал не найден/невалиден.
-    """
+    """Логика отката операций."""
     if not os.path.isfile(log_path):
         print(f"[ОШИБКА] Журнал не найден: {log_path}", file=sys.stderr)
         return 2
@@ -242,41 +200,24 @@ def do_rollback(log_path, auto_yes=False):
         print(f"[ОШИБКА] Не удалось прочитать журнал: {exc}", file=sys.stderr)
         return 2
 
-    # Откат переименований.
-    applied_renames = [
-        (i, e) for i, e in enumerate(entries)
-        if e.get("op") == "rename" and e.get("status") == "applied"
-    ]
-
-    # Откат удалений orphan-файлов (восстановление пустых файлов).
-    applied_deletes = [
-        (i, e) for i, e in enumerate(entries)
-        if e.get("op") == "delete_orphan" and e.get("status") == "applied"
-    ]
+    applied_renames = [(i, e) for i, e in enumerate(entries) if e.get("op") == "rename" and e.get("status") == "applied"]
+    applied_deletes = [(i, e) for i, e in enumerate(entries) if e.get("op") == "delete_orphan" and e.get("status") == "applied"]
 
     if not applied_renames and not applied_deletes:
         print("В журнале нет операций для отката.")
         return 0
 
-    applied_renames.reverse()  # LIFO для переименований.
+    applied_renames.reverse()
 
     print("=== Sanitize Tools 1.6 — ROLLBACK ===")
     print(f"Журнал: {log_path}")
     print(f"К откату переименований: {len(applied_renames)}")
-    print(f"К восстановлению удалённых: {len(applied_deletes)}")
-    print()
+    print(f"К восстановлению удалённых: {len(applied_deletes)}\n")
 
     if applied_renames:
-        print("Порядок переименований (LIFO — от последних к первым):")
+        print("Порядок переименований (LIFO):")
         for idx, (_, entry) in enumerate(applied_renames, 1):
-            print(f"  {idx}. {entry.get('new_display', '?')}")
-            print(f"     → {entry.get('old_display', '?')}")
-        print()
-
-    if applied_deletes:
-        print("Удалённые orphan-файлы (будут восстановлены пустыми):")
-        for idx, (_, entry) in enumerate(applied_deletes, 1):
-            print(f"  {idx}. {entry.get('path_display', '?')}")
+            print(f"  {idx}. {entry.get('new_display', '?')} → {entry.get('old_display', '?')}")
         print()
 
     if not auto_yes:
@@ -289,30 +230,23 @@ def do_rollback(log_path, auto_yes=False):
     failed = 0
     skipped = 0
 
-    # Откат переименований.
     for idx, entry in applied_renames:
         try:
             new_path = path_from_log(entry["new"])
             old_path = path_from_log(entry["old"])
         except (KeyError, ValueError) as exc:
-            print(f"[ОШИБКА] Невалидная запись #{entry.get('id')}: {exc}",
-                  file=sys.stderr)
             entry["status"] = "rollback_failed"
             entry["error"] = f"invalid log entry: {exc}"
             failed += 1
             continue
 
         if not os.path.exists(new_path):
-            print(f"[ПРОПУСК] #{entry.get('id')}: источник не существует: "
-                  f"{display_name(new_path)}", file=sys.stderr)
             entry["status"] = "rollback_skipped"
             entry["error"] = "source does not exist"
             skipped += 1
             continue
 
         if os.path.exists(old_path):
-            print(f"[ОШИБКА] #{entry.get('id')}: целевое имя уже занято: "
-                  f"{display_name(old_path)}", file=sys.stderr)
             entry["status"] = "rollback_failed"
             entry["error"] = "target already exists"
             failed += 1
@@ -323,103 +257,65 @@ def do_rollback(log_path, auto_yes=False):
             entry["status"] = "rolled_back"
             entry["rolled_back_at"] = datetime.now().astimezone().isoformat()
             rolled_back += 1
-            print(f"[ОТКАЧЕНО] #{entry.get('id')}: "
-                  f"{display_name(new_path)} → {display_name(old_path)}")
+            print(f"[ОТКАЧЕНО] #{entry.get('id')}: {display_name(new_path)} → {display_name(old_path)}")
         except OSError as exc:
             entry["status"] = "rollback_failed"
             entry["error"] = str(exc)
             failed += 1
-            print(f"[ОШИБКА] #{entry.get('id')}: {exc}", file=sys.stderr)
 
-    # Восстановление удалённых orphan-файлов (создаём пустые файлы).
     for idx, entry in applied_deletes:
         try:
             path = path_from_log(entry["path"])
         except (KeyError, ValueError) as exc:
-            print(f"[ОШИБКА] Невалидная запись #{entry.get('id')}: {exc}",
-                  file=sys.stderr)
             entry["status"] = "rollback_failed"
             entry["error"] = f"invalid log entry: {exc}"
             failed += 1
             continue
 
         if os.path.exists(path):
-            print(f"[ПРОПУСК] #{entry.get('id')}: файл уже существует: "
-                  f"{display_name(path)}", file=sys.stderr)
             entry["status"] = "rollback_skipped"
             entry["error"] = "file already exists"
             skipped += 1
             continue
 
         try:
-            # Создаём пустой файл (lock-файлы всё равно временные).
             with open(path, "wb") as f:
                 pass
             entry["status"] = "rolled_back"
             entry["rolled_back_at"] = datetime.now().astimezone().isoformat()
             rolled_back += 1
-            print(f"[ВОССТАНОВЛЕНО] #{entry.get('id')}: "
-                  f"{display_name(path)} (пустой файл)")
+            print(f"[ВОССТАНОВЛЕНО] #{entry.get('id')}: {display_name(path)} (пустой файл)")
         except OSError as exc:
             entry["status"] = "rollback_failed"
             entry["error"] = str(exc)
             failed += 1
-            print(f"[ОШИБКА] #{entry.get('id')}: {exc}", file=sys.stderr)
 
     try:
         rewrite_journal(log_path, entries)
     except OSError as exc:
-        print(f"[ПРЕДУПРЕЖДЕНИЕ] Не удалось обновить журнал: {exc}",
-              file=sys.stderr)
+        print(f"[ПРЕДУПРЕЖДЕНИЕ] Не удалось обновить журнал: {exc}", file=sys.stderr)
 
-    print("\n==========================")
-    print(f"Откачено/восстановлено: {rolled_back}")
-    print(f"Пропущено: {skipped}")
-    print(f"Ошибок: {failed}")
-    print(f"Журнал обновлён: {log_path}")
-
+    print(f"\n==========================\nОткачено/восстановлено: {rolled_back}\nПропущено: {skipped}\nОшибок: {failed}")
     return 1 if failed else 0
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Санитизация имён файлов и каталогов (Linux + Windows) "
-                    "с возможностью отката и удаления orphan lock-файлов"
-    )
-    parser.add_argument("target", nargs="?",
-                        help="Каталог, который требуется проверить")
-    parser.add_argument(
-        "--apply", action="store_true",
-        help="Выполнить переименование/удаление (без флага — только DRY-RUN)"
-    )
-    parser.add_argument(
-        "--strict", action="store_true",
-        help="Дополнительно заменять !, + и shell-специфичные символы (&;$`'#) на _"
-    )
-    parser.add_argument(
-        "--no-commas", action="store_true",
-        help="Заменять запятые на _ (без включения всего strict-режима)"
-    )
-    parser.add_argument(
-        "--remove-orphans", action="store_true",
-        help="Удалять временные lock-файлы Office (~$* и ~lock.*#)"
-    )
+    parser = argparse.ArgumentParser(description="Санитизация имён файлов и каталогов")
+    parser.add_argument("target", nargs="?", help="Каталог для проверки")
+    parser.add_argument("--apply", action="store_true", help="Выполнить переименование/удаление")
+    parser.add_argument("--strict", action="store_true", help="Заменять !+&;$`'# на _")
+    parser.add_argument("--no-commas", action="store_true", help="Заменять запятые на _")
+    parser.add_argument("--remove-orphans", action="store_true", help="Удалять lock-файлы Office")
     parser.add_argument("--log", help="Путь к JSONL-журналу")
-    parser.add_argument(
-        "--rollback", metavar="LOG",
-        help="Откатить переименования по указанному журналу"
-    )
-    parser.add_argument(
-        "--yes", action="store_true",
-        help="Не запрашивать подтверждение при откате"
-    )
+    parser.add_argument("--rollback", metavar="LOG", help="Откатить переименования по журналу")
+    parser.add_argument("--yes", action="store_true", help="Не запрашивать подтверждение при откате")
     args = parser.parse_args()
 
     if args.rollback:
         return do_rollback(args.rollback, auto_yes=args.yes)
 
     if not args.target:
-        parser.error("необходимо указать каталог (или --rollback <log>)")
+        parser.error("Необходимо указать каталог (или --rollback <log>)")
 
     if IS_WINDOWS:
         target = get_safe_path(args.target)
@@ -430,36 +326,24 @@ def main():
         parser.error(f"'{args.target}' не является доступным каталогом")
 
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    log_path = args.log or os.path.join(
-        tempfile.gettempdir(), f"sanitize-{timestamp}.log"
-    )
+    log_path = args.log or os.path.join(tempfile.gettempdir(), f"sanitize-{timestamp}.log")
     mode = "apply" if args.apply else "dry-run"
 
-    # Формируем строку профиля для вывода.
     profile_parts = []
-    if args.strict:
-        profile_parts.append("STRICT")
-    if args.no_commas:
-        profile_parts.append("NO-COMMAS")
-    if args.remove_orphans:
-        profile_parts.append("REMOVE-ORPHANS")
-    if not profile_parts:
-        profile_parts.append("WINDOWS-SAFE")
+    if args.strict: profile_parts.append("STRICT")
+    if args.no_commas: profile_parts.append("NO-COMMAS")
+    if args.remove_orphans: profile_parts.append("REMOVE-ORPHANS")
+    if not profile_parts: profile_parts.append("WINDOWS-SAFE")
     profile_str = "+".join(profile_parts)
 
-    print("=== Sanitize Tools 1.6 ===")
+    print(f"=== Sanitize Tools {VERSION} ===")
     print(f"ОС: {'Windows' if IS_WINDOWS else 'Linux'}")
     print(f"Цель: {args.target}")
     print(f"Профиль: {profile_str}")
     print(f"Режим: {'ПРИМЕНЕНИЕ' if args.apply else 'DRY-RUN'}")
-    print(f"Журнал: {log_path}")
-    print("==========================\n")
+    print(f"Журнал: {log_path}\n==========================\n")
 
-    renamed = 0
-    deleted = 0
-    skipped = 0
-    failed = 0
-    operation_id = 0
+    renamed = deleted = skipped = failed = operation_id = 0
 
     try:
         log_handle = open(log_path, "w", encoding="utf-8")
@@ -469,16 +353,10 @@ def main():
 
     with log_handle:
         append_jsonl(log_handle, {
-            "op": "meta",
-            "version": VERSION,
-            "os": "windows" if IS_WINDOWS else "linux",
-            "mode": mode,
-            "profile": profile_str.lower(),
-            "strict": args.strict,
-            "no_commas": args.no_commas,
-            "remove_orphans": args.remove_orphans,
-            "target": path_to_log(target),
-            "created": datetime.now().astimezone().isoformat(),
+            "op": "meta", "version": VERSION, "os": "windows" if IS_WINDOWS else "linux",
+            "mode": mode, "profile": profile_str.lower(), "strict": args.strict,
+            "no_commas": args.no_commas, "remove_orphans": args.remove_orphans,
+            "target": path_to_log(target), "created": datetime.now().astimezone().isoformat(),
         })
 
         for dirpath, dirnames, filenames in os.walk(target, topdown=False):
@@ -488,33 +366,19 @@ def main():
                     key = windows_key(existing_name)
                     occupied[key] = occupied.get(key, 0) + 1
             except OSError as exc:
-                print(
-                    f"[ОШИБКА] Не удалось прочитать каталог "
-                    f"{display_name(dirpath)}: {exc}",
-                    file=sys.stderr
-                )
+                print(f"[ОШИБКА] Не удалось прочитать каталог {display_name(dirpath)}: {exc}", file=sys.stderr)
                 failed += 1
                 continue
 
             for name in dirnames + filenames:
                 old_path = os.path.join(dirpath, name)
 
-                # Проверка на orphan lock-файл.
                 if args.remove_orphans and is_orphan_lock(name):
                     operation_id += 1
-                    entry = {
-                        "op": "delete_orphan",
-                        "id": operation_id,
-                        "path": path_to_log(old_path),
-                        "path_display": display_name(name),
-                        "status": "planned",
-                    }
-
+                    entry = {"op": "delete_orphan", "id": operation_id, "path": path_to_log(old_path), "path_display": display_name(name), "status": "planned"}
                     print("[DELETE ORPHAN]" if args.apply else "[WOULD DELETE ORPHAN]")
-                    print(f"  Файл: {display_name(name)}")
-
+                    print(f"  Файл: {display_name(name)}\n")
                     append_jsonl(log_handle, entry)
-
                     if args.apply:
                         try:
                             os.remove(old_path)
@@ -524,35 +388,23 @@ def main():
                             entry["status"] = "failed"
                             entry["error"] = str(exc)
                             failed += 1
-                            print(f"  ОШИБКА: {exc}", file=sys.stderr)
-                            append_jsonl(log_handle, entry)
                     else:
                         deleted += 1
-
-                    print()
                     continue
 
-                # Обычная санитизация имени.
-                new_name = sanitize_name(
-                    name, strict=args.strict, no_commas=args.no_commas
-                )
-
+                new_name = sanitize_name(name, strict=args.strict, no_commas=args.no_commas)
                 if new_name is None:
                     skipped += 1
                     continue
 
                 old_key = windows_key(name)
                 occupied[old_key] -= 1
-                if occupied[old_key] <= 0:
-                    del occupied[old_key]
+                if occupied[old_key] <= 0: del occupied[old_key]
 
                 candidate = new_name
                 counter = 1
                 while occupied.get(windows_key(candidate), 0) > 0:
-                    if IS_WINDOWS:
-                        candidate = f"{new_name}_{counter}"
-                    else:
-                        candidate = new_name + f"_{counter}".encode("utf-8")
+                    candidate = f"{new_name}_{counter}" if IS_WINDOWS else new_name + f"_{counter}".encode("utf-8")
                     counter += 1
 
                 new_path = os.path.join(dirpath, candidate)
@@ -560,20 +412,10 @@ def main():
                 occupied[candidate_key] = occupied.get(candidate_key, 0) + 1
 
                 operation_id += 1
-                entry = {
-                    "op": "rename",
-                    "id": operation_id,
-                    "old": path_to_log(old_path),
-                    "new": path_to_log(new_path),
-                    "old_display": display_name(name),
-                    "new_display": display_name(candidate),
-                    "status": "planned",
-                }
-
+                entry = {"op": "rename", "id": operation_id, "old": path_to_log(old_path), "new": path_to_log(new_path), "old_display": display_name(name), "new_display": display_name(candidate), "status": "planned"}
+                
                 print("[RENAME]" if args.apply else "[WOULD RENAME]")
-                print(f"  Старое: {display_name(name)}")
-                print(f"  Новое:  {display_name(candidate)}")
-
+                print(f"  Старое: {display_name(name)}\n  Новое:  {display_name(candidate)}\n")
                 append_jsonl(log_handle, entry)
 
                 if args.apply:
@@ -584,42 +426,28 @@ def main():
                     except OSError as exc:
                         entry["status"] = "failed"
                         entry["error"] = str(exc)
-                        candidate_key = windows_key(candidate)
-                        occupied[candidate_key] -= 1
-                        if occupied[candidate_key] <= 0:
-                            del occupied[candidate_key]
+                        occupied[windows_key(candidate)] -= 1
+                        if occupied[windows_key(candidate)] <= 0: del occupied[windows_key(candidate)]
                         occupied[old_key] = occupied.get(old_key, 0) + 1
                         failed += 1
-                        print(f"  ОШИБКА: {exc}", file=sys.stderr)
-                        append_jsonl(log_handle, entry)
                 else:
                     renamed += 1
-
-            print()
 
     print("==========================")
     print(f"{'Переименовано' if args.apply else 'К переименованию'}: {renamed}")
     print(f"{'Удалено orphan' if args.apply else 'К удалению orphan'}: {deleted}")
-    print(f"Без изменений: {skipped}")
-    print(f"Ошибок: {failed}")
-    print(f"Журнал: {log_path}")
+    print(f"Без изменений: {skipped}\nОшибок: {failed}\nЖурнал: {log_path}")
 
     if not args.apply and (renamed or deleted):
-        print("\nЭто был DRY-RUN. Для применения выполните:")
         flags = ""
-        if args.strict:
-            flags += " --strict"
-        if args.no_commas:
-            flags += " --no-commas"
-        if args.remove_orphans:
-            flags += " --remove-orphans"
-        print(f'  python "{__file__}" "{args.target}" --apply{flags} --log "{log_path}"')
+        if args.strict: flags += " --strict"
+        if args.no_commas: flags += " --no-commas"
+        if args.remove_orphans: flags += " --remove-orphans"
+        print(f'\nДля применения выполните:\n  python3 "{__file__}" "{args.target}" --apply{flags} --log "{log_path}"')
     elif args.apply and (renamed or deleted):
-        print("\nДля отката выполните:")
-        print(f'  python "{__file__}" --rollback "{log_path}"')
+        print(f'\nДля отката выполните:\n  python3 "{__file__}" --rollback "{log_path}"')
 
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
