@@ -4,7 +4,7 @@
 sanitize.py — безопасная подготовка имён файлов и каталогов для Windows/SMB.
 
 По умолчанию применяются правила совместимости с Windows.
-Профиль --strict дополнительно заменяет символы ! и +.
+Профиль --strict дополнительно заменяет символы, опасные для shell-скриптов и SMB.
 
 По умолчанию выполняется только DRY-RUN. Для переименования используйте --apply.
 Журнал JSONL создаётся в /tmp, если не указан параметр --log.
@@ -18,20 +18,25 @@ import re
 import sys
 from datetime import datetime
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 # Windows запрещает эти символы в компоненте имени файла.
-WINDOWS_FORBIDDEN = set('<>:"|?*')
-# Дополнительные символы необязательного строгого профиля.
-STRICT_EXTRA = set("!+")
+# Обратный слэш (\) добавлен, так как он разрешён в Linux, но строго запрещён в Windows/SMB 
+# и часто становится причиной ошибки "Invalid argument (22)" в rsync.
+# Прямой слэш (/) не включён, так как в Linux он является разделителем путей.
+WINDOWS_FORBIDDEN = set('<>:"|?*\\')
 
-# Зарезервированные имена устройств Windows. Проверка без учёта регистра,
+# Дополнительные символы, которые разрешены в Windows, но потенциально опасны:
+# они могут ломать shell-скрипты, параметры монтирования SMB (cifs) или парсинг путей,
+# если не экранированы корректно.
+STRICT_EXTRA = set("!+&;$`'#")
+
+# Зарезервированные имена устройств Windows. Проверка без учёта регистра.
 RESERVED_RE = re.compile(
     r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|"
     r"COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$",
     re.IGNORECASE,
 )
-
 
 def decode_name(raw):
     """Вернуть текстовое представление байтового имени."""
@@ -50,14 +55,12 @@ def decode_name(raw):
     # преобразовано в корректную UTF-8-строку.
     return raw.decode("latin-1"), False
 
-
 def display_name(raw):
     """Человекочитаемое представление имени для терминала."""
     text, valid_utf8 = decode_name(raw)
     if valid_utf8:
         return text
     return f"<не-UTF-8: {text}>"
-
 
 def path_to_log(path_bytes):
     """Однозначное представление пути в журнале новой версии."""
@@ -66,12 +69,10 @@ def path_to_log(path_bytes):
     except UnicodeDecodeError:
         return "b64:" + base64.b64encode(path_bytes).decode("ascii")
 
-
 def windows_key(name_bytes):
     """Ключ для проверки Windows-совместимых коллизий имён."""
     decoded, _ = decode_name(name_bytes)
     return decoded.rstrip(" .").casefold()
-
 
 def sanitize_name(name_bytes, strict=False):
     """
@@ -84,9 +85,9 @@ def sanitize_name(name_bytes, strict=False):
     changed = not valid_utf8
     chars = []
 
-    # Управляющие символы U+0000–U+001F запрещены Windows.
+    # Управляющие символы U+0000–U+001F и DEL (U+007F) запрещены или опасны.
     for char in decoded:
-        if char in forbidden or ord(char) < 32:
+        if char in forbidden or ord(char) < 32 or ord(char) == 127:
             chars.append("_")
             changed = True
         else:
@@ -94,7 +95,7 @@ def sanitize_name(name_bytes, strict=False):
 
     result = "".join(chars)
 
-    # Windows игнорирует завершающие пробелы и точки.
+    # Windows игнорирует завершающие пробелы и точки, что вызывает рассинхронизацию.
     trimmed = result.strip(" .")
     if trimmed != result:
         result = trimmed
@@ -113,12 +114,10 @@ def sanitize_name(name_bytes, strict=False):
 
     return result.encode("utf-8")
 
-
 def append_jsonl(handle, entry):
     handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     handle.flush()
     os.fsync(handle.fileno())
-
 
 def main():
     parser = argparse.ArgumentParser(
@@ -130,7 +129,7 @@ def main():
         help="Выполнить переименование (без флага — только DRY-RUN)"
     )
     parser.add_argument("--strict", action="store_true",
-                        help="Дополнительно заменять ! и + на _")
+                        help="Дополнительно заменять !, + и shell-специфичные символы (&;$`'#) на _")
     parser.add_argument("--log", help="Путь к JSONL-журналу")
     args = parser.parse_args()
 
@@ -142,7 +141,7 @@ def main():
     log_path = args.log or f"/tmp/sanitize-{timestamp}.log"
     mode = "apply" if args.apply else "dry-run"
 
-    print("=== Sanitize Tools 1.1 ===")
+    print("=== Sanitize Tools 1.2 ===")
     print(f"Цель: {args.target}")
     print(f"Профиль: {'STRICT' if args.strict else 'WINDOWS-SAFE'}")
     print(f"Режим: {'ПРИМЕНЕНИЕ' if args.apply else 'DRY-RUN'}")
@@ -259,7 +258,6 @@ def main():
               + f' --log "{log_path}"')
 
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
