@@ -12,7 +12,7 @@
 [![.RPM](https://img.shields.io/badge/.RPM-0054A6?style=for-the-badge&logo=redhat&logoColor=white)](https://github.com/teanrus/Backup-Manager/releases/tag/dist)
 [![Documentation](https://img.shields.io/badge/Documentation-MANUAL-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](/manual/README.md)
 
-![banner](assets/backup-manager-banner.jpg)
+![banner](assets/backup-manager.png)
 
 **Backup-Manager** — локальное веб-приложение для автоматизации синхронизации и резервного копирования каталогов Linux на SMB/CIFS-серверы, а также копирования данных по SSH и на USB-накопители.
 
