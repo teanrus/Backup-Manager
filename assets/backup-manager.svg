@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg id="_Слой_1" data-name="Слой 1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 256 256">
+<svg id="_bm_1" data-name="bm 1"
+  xmlns="http://www.w3.org/2000/svg"
+  xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 256 256">
   <defs>
     <style>
       .cls-1 {
@@ -12,34 +14,34 @@
       }
 
       .cls-3 {
-        fill: url(#_Безымянный_градиент_14);
+        fill: url(#_b_m_14);
       }
 
       .cls-4 {
-        fill: url(#_Безымянный_градиент_7);
+        fill: url(#_b_m_7);
       }
 
       .cls-5 {
-        fill: url(#_Безымянный_градиент_18);
+        fill: url(#_b_m_18);
       }
 
       .cls-6 {
-        fill: url(#_Безымянный_градиент_10);
+        fill: url(#_b_m_10);
       }
     </style>
-    <linearGradient id="_Безымянный_градиент_14" data-name="Безымянный градиент 14" x1="184.23" y1="3.03" x2="184.23" y2="252.94" gradientUnits="userSpaceOnUse">
+    <linearGradient id="_b_m_14" data-name="b m 14" x1="184.23" y1="3.03" x2="184.23" y2="252.94" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#21b3f5"/>
       <stop offset="1" stop-color="#014594"/>
     </linearGradient>
-    <linearGradient id="_Безымянный_градиент_18" data-name="Безымянный градиент 18" x1="71.89" y1="3" x2="71.89" y2="253" gradientUnits="userSpaceOnUse">
+    <linearGradient id="_b_m_18" data-name="b m 18" x1="71.89" y1="3" x2="71.89" y2="253" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#39c2fc"/>
       <stop offset="1" stop-color="#0354a6"/>
     </linearGradient>
-    <linearGradient id="_Безымянный_градиент_7" data-name="Безымянный градиент 7" x1="177.27" y1="15.25" x2="177.27" y2="239.55" gradientUnits="userSpaceOnUse">
+    <linearGradient id="_b_m_7" data-name="b m 7" x1="177.27" y1="15.25" x2="177.27" y2="239.55" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#0e7cc9"/>
       <stop offset="1" stop-color="#022d6b"/>
     </linearGradient>
-    <linearGradient id="_Безымянный_градиент_10" data-name="Безымянный градиент 10" x1="78.85" y1="15.22" x2="78.85" y2="239.62" gradientUnits="userSpaceOnUse">
+    <linearGradient id="_b_m_10" data-name="b m 10" x1="78.85" y1="15.22" x2="78.85" y2="239.62" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#1293e4"/>
       <stop offset="1" stop-color="#022d6b"/>
     </linearGradient>
