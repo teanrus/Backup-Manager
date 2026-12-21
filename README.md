@@ -6,11 +6,7 @@
 [![Version](https://img.shields.io/badge/version-3.4.0-FF6600?style=for-the-badge)](package.json)
 [![GitHub](https://img.shields.io/badge/GitHub-Primary-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/teanrus/Backup-Manager)
 [![GitFlic](https://img.shields.io/badge/GitFlic-Зеркало-0033A0?style=for-the-badge&logo=git&logoColor=white)](https://gitflic.ru/project/teanrus/backup-manager)
-
-<!-- ![Purpose](https://img.shields.io/badge/Purpose-Backup_Automation-2E8B57?style=for-the-badge)
-[![.DEB](https://img.shields.io/badge/.DEB-A81D33?style=for-the-badge&logo=debian&logoColor=white)](https://github.com/teanrus/Backup-Manager/releases/tag/dist)
-[![.RPM](https://img.shields.io/badge/.RPM-0054A6?style=for-the-badge&logo=redhat&logoColor=white)](https://github.com/teanrus/Backup-Manager/releases/tag/dist)
-[![Documentation](https://img.shields.io/badge/Documentation-MANUAL-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](/manual/README.md) -->
+[![Documentation](https://img.shields.io/badge/MANUAL-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](/manual/README.md)
 
 ![banner](assets/backup-manager.png)
 
