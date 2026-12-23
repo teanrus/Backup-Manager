@@ -34,6 +34,7 @@ jobs:
           sudo apt-get install --yes dpkg-dev rpm
           command -v dpkg-deb
           command -v rpmbuild
+          sudo apt-get install --yes dpkg-dev rpm zip
 
       - name: Build RPM package
         run: bash ./rpm-build/build-rpm.sh
@@ -64,3 +65,121 @@ jobs:
           gh release upload dist dist/packages/* \
             --repo "$GITHUB_REPOSITORY" \
             --clobber
+
+      - name: Publish to GitFlic
+        if: github.event_name == 'release' && github.event.action == 'published'
+        env:
+          GITFLIC_TOKEN: ${{ secrets.GITFLIC_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          API="https://api.gitflic.ru/project/teanrus/backup-manager"
+          AUTH="Authorization: token ${GITFLIC_TOKEN}"
+
+          # Получаем версию из Debian-пакета
+          DEB=$(find dist/packages -maxdepth 1 \
+            -name 'backup-manager_*_all.deb' -print -quit)
+
+          VERSION=$(basename "$DEB" | \
+            sed -E 's/^backup-manager_(.*)_all\.deb$/\1/')
+
+          TAG="v${VERSION}"
+
+          echo "Backup Manager version: ${VERSION}"
+          echo "GitFlic tag: ${TAG}"
+          echo "GitHub commit: ${GITHUB_SHA}"
+
+          # Ждём появления коммита в GitFlic
+          FOUND=false
+
+          for i in $(seq 1 30); do
+            HTTP=$(curl -sS -o /tmp/gitflic-commit.json \
+              -w '%{http_code}' \
+              -H "$AUTH" \
+              "${API}/commit/${GITHUB_SHA}")
+
+            if [ "$HTTP" = "200" ]; then
+              FOUND=true
+              break
+            fi
+
+            echo "Commit not found in GitFlic. Attempt ${i}/30"
+            sleep 10
+          done
+
+          if [ "$FOUND" != "true" ]; then
+            echo "ERROR: GitFlic does not contain ${GITHUB_SHA}"
+            exit 1
+          fi
+
+          echo "GitFlic commit confirmed"
+
+          # Проверяем существование тега
+          HTTP=$(curl -sS -o /tmp/gitflic-tag.json \
+            -w '%{http_code}' \
+            -H "$AUTH" \
+            "${API}/tag/${TAG}")
+
+          if [ "$HTTP" = "404" ]; then
+            echo "Creating tag ${TAG}"
+
+            curl -fsS -X POST \
+              -H "$AUTH" \
+              -H 'Content-Type: application/json' \
+              -d "{
+                \"tagName\": \"${TAG}\",
+                \"commitId\": \"${GITHUB_SHA}\",
+                \"message\": \"Backup Manager ${TAG}\"
+              }" \
+              "${API}/tag/create"
+
+          elif [ "$HTTP" = "200" ]; then
+            EXISTING=$(jq -r '.commitId' /tmp/gitflic-tag.json)
+
+            if [ "$EXISTING" != "$GITHUB_SHA" ]; then
+              echo "ERROR: Tag ${TAG} points to another commit"
+              exit 1
+            fi
+
+            echo "Tag ${TAG} already exists on the correct commit"
+          else
+            echo "GitFlic tag API error: HTTP ${HTTP}"
+            cat /tmp/gitflic-tag.json
+            exit 1
+          fi
+
+          # Создаём релиз
+          RELEASE=$(curl -fsS -X POST \
+            -H "$AUTH" \
+            -H 'Content-Type: application/json' \
+            -d "{
+              \"tagName\": \"${TAG}\",
+              \"title\": \"Backup Manager ${TAG}\",
+              \"description\": \"Linux packages for Backup Manager ${TAG}\"
+            }" \
+            "${API}/release")
+
+          RELEASE_ID=$(echo "$RELEASE" | jq -r '.id')
+
+          if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
+            echo "Cannot obtain GitFlic release ID"
+            exit 1
+          fi
+
+          # Подготавливаем контрольные суммы
+          cd dist/packages
+          zip -j -q SHA256SUMS.zip SHA256SUMS
+
+          # Загружаем пакеты
+          for f in *.deb *.rpm SHA256SUMS.zip; do
+            [ -f "$f" ] || continue
+
+            echo "Uploading ${f}"
+
+            curl -fsS -X POST \
+              -H "$AUTH" \
+              -F "files=@${f}" \
+              "${API}/release/${RELEASE_ID}/file"
+          done
+
+          echo "GitFlic publication completed successfully"
