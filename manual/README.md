@@ -40,7 +40,7 @@
 
 Описание проверок, параметров и примеров запуска приведено в [`bm-maintenance.md`](./bm-maintenance.md).
 
-## [Sanitize Tools](/manual/Sanitize-Tools/readme.md) — подготовка имён файлов для Windows/SMB
+## [Sanitize Tools](/manual/Sanitize-Tools/README.md) — подготовка имён файлов для Windows/SMB
 
 Набор утилит для проверки и безопасного переименования файлов и каталогов перед копированием с Linux на файловые системы Windows или сетевые ресурсы SMB/CIFS.
 
