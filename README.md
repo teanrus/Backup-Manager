@@ -6,7 +6,7 @@
 [![Version](https://img.shields.io/badge/version-3.4.0-FF6600?style=for-the-badge)](package.json)
 [![Documentation](https://img.shields.io/badge/MANUAL-Установка_Использование-8A2BE2?style=for-the-badge&logo=read-the-docs&logoColor=white)](/manual/README.md)
 
-[![GitHub](https://img.shields.io/badge/GitHub-Primary-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/teanrus/Backup-Manager)
+[![GitHub](https://img.shields.io/badge/GitHub-Основной-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/teanrus/Backup-Manager)
 [![GitFlic](https://img.shields.io/badge/GitFlic-Зеркало_I-0033A0?style=for-the-badge&logo=git&logoColor=white)](https://gitflic.ru/project/teanrus/backup-manager)
 [![GitVerse](https://img.shields.io/badge/GitVerse-Зеркало_II-0088CC?style=for-the-badge&logo=git&logoColor=white)](https://gitverse.ru/teanrus/Backup-Manager)
 
