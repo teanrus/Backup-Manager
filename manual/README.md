@@ -40,14 +40,14 @@
 
 Описание проверок, параметров и примеров запуска приведено в [`bm-maintenance.md`](./bm-maintenance.md).
 
-## [Sanitize Tools](/manual/Sanitize-Tools/README.md) — подготовка имён файлов для Windows/SMB
+## [Sanitize Tools](./Sanitize-Tools/manual.md) — подготовка имён файлов для Windows/SMB
 
 Набор утилит для проверки и безопасного переименования файлов и каталогов перед копированием с Linux на файловые системы Windows или сетевые ресурсы SMB/CIFS.
 
 ### Состав
 
-- [sanitize.py](/manual/Sanitize-Tools/sanitize.py) — поиск и исправление несовместимых имён.
-- [rollback.py](/manual/Sanitize-Tools/rollback.py) — обратное переименование по журналу `sanitize.py`.
+- [sanitize.py](./Sanitize-Tools/sanitize.py) — поиск и исправление несовместимых имён.
+- [rollback.py](./Sanitize-Tools/rollback.py) — обратное переименование по журналу `sanitize.py`.
 
 ## Пример локального hook-уведомления
 
