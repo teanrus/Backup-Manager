@@ -106,6 +106,7 @@ cp "$PROJECT_DIR/server/index.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/updater.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/smtp.js" ~/rpmbuild/SOURCES/server/
 cp "$PROJECT_DIR/server/usb-format.js" ~/rpmbuild/SOURCES/server/
+cp "$PROJECT_DIR/server/webhook.js" ~/rpmbuild/SOURCES/server/
 if [ -f "$PROJECT_DIR/server/update-public-key.minisig" ]; then
     cp "$PROJECT_DIR/server/update-public-key.minisig" ~/rpmbuild/SOURCES/server/
 fi
@@ -138,6 +139,10 @@ done
 
 if [ ! -f "SOURCES/server/index.js" ]; then
     echo "  ⚠ Отсутствует: SOURCES/server/index.js"
+    MISSING=$((MISSING + 1))
+fi
+if [ ! -f "SOURCES/server/webhook.js" ]; then
+    echo "  ⚠ Отсутствует: SOURCES/server/webhook.js"
     MISSING=$((MISSING + 1))
 fi
 

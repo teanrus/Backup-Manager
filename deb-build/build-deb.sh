@@ -50,6 +50,7 @@ install -m 644 "$PROJECT_DIR/server/index.js" "$PACKAGE_ROOT/usr/share/backup-ma
 install -m 644 "$PROJECT_DIR/server/updater.js" "$PACKAGE_ROOT/usr/share/backup-manager/server/updater.js"
 install -m 644 "$PROJECT_DIR/server/smtp.js" "$PACKAGE_ROOT/usr/share/backup-manager/server/smtp.js"
 install -m 644 "$PROJECT_DIR/server/usb-format.js" "$PACKAGE_ROOT/usr/share/backup-manager/server/usb-format.js"
+install -m 644 "$PROJECT_DIR/server/webhook.js" "$PACKAGE_ROOT/usr/share/backup-manager/server/webhook.js"
 if [ -f "$PROJECT_DIR/server/update-public-key.minisig" ]; then
     install -m 644 "$PROJECT_DIR/server/update-public-key.minisig" "$PACKAGE_ROOT/usr/share/backup-manager/server/update-public-key.minisig"
 fi
