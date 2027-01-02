@@ -19,7 +19,9 @@ const apiTokenPath = process.env.BACKUP_MANAGER_API_TOKEN_FILE;
 const maxRequestBytes = 1024 * 1024;
 const massDeletionThresholdPercent = 20;
 const maxDeletionPreviewItems = 1000;
-const machineUsageCacheTtlMs = 30_000;
+const machineUsageCacheTtlMs = 300_000;
+const statusEntryTtlMs = 24 * 60 * 60 * 1000;
+const statusEntryLimit = 100;
 const stateSchemaVersion = 3;
 const requiredCifsOptions = ['iocharset=utf8', 'file_mode=0700', 'dir_mode=0700'];
 const directCopyExcludedDirectories = new Set(['.cache', 'cache', 'Cache', 'lost+found']);
@@ -83,10 +85,38 @@ const cancelledJobs = new Set();
 const scheduledRuns = new Map();
 const destinationLocks = new Set();
 const pendingJobs = [];
-const recoveryDeletionStatuses = new Map();
+class BoundedStatusMap extends Map {
+  set(id, value) {
+    super.set(id, { ...value, id, updatedAt: Date.now() });
+    const now = Date.now();
+    for (const [entryId, entry] of this) {
+      if (now - entry.updatedAt > statusEntryTtlMs) this.delete(entryId);
+    }
+    while (this.size > statusEntryLimit) {
+      const oldestId = [...this.entries()]
+        .sort((left, right) => left[1].updatedAt - right[1].updatedAt)[0]?.[0];
+      if (!oldestId) break;
+      this.delete(oldestId);
+    }
+    return this;
+  }
+}
+
+const recoveryDeletionStatuses = new BoundedStatusMap();
 let machineUsageCache = null;
 let processingQueue = false;
 let updateInstallStarting = false;
+
+setInterval(() => {
+  const now = Date.now();
+  for (const statusMap of [directCopyStatuses, recoveryDeletionStatuses]) {
+    for (const [id, entry] of statusMap) {
+      if (!entry.updatedAt || now - entry.updatedAt > statusEntryTtlMs) statusMap.delete(id);
+    }
+  }
+}, 60 * 60 * 1000).unref();
+
+setInterval(() => void cleanupTemporaryFiles(), 60 * 60 * 1000).unref();
 
 const defaultState = () => ({
   schemaVersion: stateSchemaVersion,
@@ -269,6 +299,29 @@ function saveState() {
 }
 
 if (stateNeedsMigration) await saveState();
+
+async function cleanupTemporaryFiles() {
+  try {
+    await mkdir(dataDir, { recursive: true });
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const entry of await readdir(dataDir, { withFileTypes: true })) {
+      if (!entry.name.startsWith('package-update-') && !entry.name.endsWith('.tmp')) continue;
+      const entryPath = path.join(dataDir, entry.name);
+      try {
+        const entryStats = await stat(entryPath);
+        if (entryStats.mtimeMs < cutoff) {
+          await rm(entryPath, { recursive: entry.isDirectory(), force: true });
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') console.error(`Failed to clean temporary data ${entryPath}:`, error);
+      }
+    }
+  } catch (error) {
+    console.error('Failed to clean temporary application data:', error);
+  }
+}
+
+await cleanupTemporaryFiles();
 
 function publicState() {
   const publicData = { ...state };
@@ -831,7 +884,7 @@ function runCommand(command, args, options = {}) {
       onStdout?.(chunk.toString());
     });
     child.stderr.on('data', chunk => {
-      stderr = command === 'rsync' ? `${stderr}${chunk.toString()}` : appendOutput(stderr, chunk);
+      stderr = appendOutput(stderr, chunk);
       onStderr?.(chunk.toString());
     });
     child.once('error', error => {
@@ -989,6 +1042,19 @@ function safeDirectoryName(name) {
     .replace(/[. ]+$/g, '')
     .trim();
   return safeName && safeName !== '.' && safeName !== '..' ? safeName : '_';
+}
+
+function assertUniqueJobName(name, excludeId = null) {
+  const normalizedName = safeDirectoryName(name).toLocaleLowerCase();
+  const conflicting = state.jobs.find(job =>
+    job.id !== excludeId &&
+    safeDirectoryName(job.name).toLocaleLowerCase() === normalizedName,
+  );
+  if (conflicting) {
+    const error = new Error(`Название задания приводит к тому же каталогу, что и «${conflicting.name}». Выберите другое название.`);
+    error.status = 409;
+    throw error;
+  }
 }
 
 async function testSmbConnection() {
@@ -1608,11 +1674,8 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
 
     if (job.mode === 'archive') {
       if (dryRun) {
-        let archiveBytes = 0;
-        await runCommand('tar', ['-czf', '-', '-C', sourcePath, '.'], {
-          jobId,
-          onStdoutBytes: bytes => { archiveBytes += bytes; },
-        });
+        const sourceEstimate = await calculateSourceSize([sourcePath]);
+        const archiveBytes = Math.ceil(sourceEstimate.bytes * 0.6);
         job.storageEstimate = await buildStorageEstimate(0, archiveBytes, archiveBytes);
         await saveState();
         const estimateLevel = job.storageEstimate.remainingBytes !== null && job.storageEstimate.remainingBytes < 0
@@ -2246,7 +2309,7 @@ async function createLocalDirectory(requestedPath) {
   return { path: directoryPath };
 }
 
-const directCopyStatuses = new Map();
+const directCopyStatuses = new BoundedStatusMap();
 
 function requireAbsoluteSource(sourcePath) {
   if (typeof sourcePath !== 'string' || sourcePath.length > 4096 ||
@@ -2330,6 +2393,7 @@ async function calculateSourceSize(sourcePaths) {
   }
   let bytes = 0;
   let files = 0;
+  let visitedDirectories = 0;
   const directories = [];
   const excludeMatchers = (state.settings.excludePatterns || [])
     .filter(pattern => typeof pattern === 'string')
@@ -2337,6 +2401,12 @@ async function calculateSourceSize(sourcePaths) {
     .filter(Boolean);
 
   async function walk(directory, relativeDirectory = '', selectedSource = false) {
+    visitedDirectories += 1;
+    if (visitedDirectories > 100000) {
+      const error = new Error('Обход исходных каталогов остановлен: дерево содержит более 100000 каталогов.');
+      error.status = 413;
+      throw error;
+    }
     const resolved = await realpath(directory);
     const stats = await stat(resolved);
     if (!stats.isDirectory()) {
@@ -2359,6 +2429,11 @@ async function calculateSourceSize(sourcePaths) {
         const entryStats = await lstat(entryPath);
         bytes += entryStats.size;
         files += 1;
+        if (files > 1000000) {
+          const error = new Error('Обход исходных каталогов остановлен: найдено более 1000000 файлов.');
+          error.status = 413;
+          throw error;
+        }
       }
     }
   }
@@ -2479,8 +2554,13 @@ setInterval(() => {
   const now = new Date();
   const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
   for (const job of state.jobs) {
-    if (scheduleIsDue(job, now) && !job.pendingDeletionApproval && scheduledRuns.get(job.id) !== minuteKey) {
+    if (scheduleIsDue(job, now) &&
+        !job.pendingDeletionApproval &&
+        job.lastScheduledRun !== minuteKey &&
+        scheduledRuns.get(job.id) !== minuteKey) {
       scheduledRuns.set(job.id, minuteKey);
+      job.lastScheduledRun = minuteKey;
+      void saveState();
       void runBackup(job.id, false, false).catch(error => addLog('error', error.message, job.name));
     }
   }
@@ -2629,6 +2709,16 @@ async function handleRequest(request, response) {
           verificationStatus: 'not-run',
         };
       });
+      const importedNames = new Set();
+      for (const importedJob of importedJobs) {
+        const normalizedName = safeDirectoryName(importedJob.name).toLocaleLowerCase();
+        if (importedNames.has(normalizedName)) {
+          const error = new Error(`Импорт содержит конфликтующие названия задания: «${importedJob.name}».`);
+          error.status = 400;
+          throw error;
+        }
+        importedNames.add(normalizedName);
+      }
       const previousState = { settings: state.settings, smbConfig: state.smbConfig, jobs: state.jobs };
       state.settings = importedSettings;
       state.smbConfig = { ...importedSmbConfig, password: '', connected: false };
@@ -2746,6 +2836,7 @@ async function handleRequest(request, response) {
     if (request.method === 'POST' && url.pathname === '/api/jobs') {
       const body = await readJson(request);
       const mode = validateJobMode(body.mode ?? 'sync');
+      assertUniqueJobName(requireString(body.name, 'название', 100));
       const job = {
         id: randomUUID(),
         name: requireString(body.name, 'название', 100),
@@ -2789,7 +2880,11 @@ async function handleRequest(request, response) {
         const mode = 'mode' in body ? validateJobMode(body.mode) : previousMode;
         if ('enabled' in body) job.enabled = Boolean(body.enabled);
         if ('schedule' in body) job.schedule = validateSchedule(body.schedule);
-        if ('name' in body) job.name = requireString(body.name, 'название', 100);
+        if ('name' in body) {
+          const nextName = requireString(body.name, 'название', 100);
+          assertUniqueJobName(nextName, job.id);
+          job.name = nextName;
+        }
         if ('sourcePath' in body) {
           const sourcePath = requireString(body.sourcePath, 'путь к каталогу', 1024);
           if (!path.isAbsolute(sourcePath)) {
