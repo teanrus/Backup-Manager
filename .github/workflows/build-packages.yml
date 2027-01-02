@@ -83,6 +83,7 @@ jobs:
             echo "::error::MINISIGN_PUBLIC_KEY and MINISIGN_SECRET_KEY are required for signed releases"
             exit 1
           fi
+          umask 077
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           cd dist/packages
           for package in *.deb *.rpm; do
@@ -90,6 +91,10 @@ jobs:
           done
           sha256sum -- *.deb *.rpm > SHA256SUMS
           minisign -S -m SHA256SUMS -s "$RUNNER_TEMP/minisign.key" -x SHA256SUMS.minisig -W
+          if ! minisign -Vm SHA256SUMS -x SHA256SUMS.minisig -p "$GITHUB_WORKSPACE/server/update-public-key.minisig"; then
+            echo "::error::MINISIGN_PUBLIC_KEY is malformed or does not match MINISIGN_SECRET_KEY"
+            exit 1
+          fi
 
       - name: Create or update dist release
         if: github.event_name != 'pull_request'
