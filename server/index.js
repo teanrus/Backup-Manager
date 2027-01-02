@@ -620,7 +620,7 @@ function sendJson(response, status, body) {
     'X-Frame-Options': 'SAMEORIGIN',
     'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'sha256-SCqUidyzCkKE+KM9h/mBgw2mIhW+HqNDcXCEmLN/cRI=' 'sha256-bJoldsjwA8UM+U6fF73OlsbdkmBuAFYHSNAHJI6kRWM='; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data:; font-src 'self' data: https://cdnjs.cloudflare.com; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
   });
   response.end(JSON.stringify(body));
 }
