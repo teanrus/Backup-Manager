@@ -1,6 +1,6 @@
 # Backup Manager
 
-![banner](../assets/backup-manager.png)
+![banner](../assets/backup-manager-banner.png)
 
 ## Руководство системного администратора
 
