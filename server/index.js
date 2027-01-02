@@ -1685,12 +1685,12 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         const sourceEstimate = await calculateSourceSize([sourcePath]);
         const archiveBytes = Math.ceil(sourceEstimate.bytes * 0.6);
         job.storageEstimate = await buildStorageEstimate(0, archiveBytes, archiveBytes);
+        job.lastStatus = previousStatus;
         await saveState();
         const estimateLevel = job.storageEstimate.remainingBytes !== null && job.storageEstimate.remainingBytes < 0
           ? 'warning'
           : 'success';
         await addLog(estimateLevel, `Проверка архивного задания завершена без сохранения архива. ${storageEstimateMessage(job.storageEstimate)}`, job.name);
-        job.lastStatus = previousStatus;
         return;
       }
 
@@ -1784,6 +1784,7 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         ? null
         : transferredBytes + versionBytes;
       job.storageEstimate = await buildStorageEstimate(transferredBytes, versionBytes, additionalBytes);
+      job.lastStatus = previousStatus;
       await saveState();
       const estimateInsufficient = job.storageEstimate.remainingBytes !== null && job.storageEstimate.remainingBytes < 0;
       await addLog(
@@ -1791,7 +1792,6 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
         `${report}\n${storageEstimateMessage(job.storageEstimate)}`,
         job.name,
       );
-      job.lastStatus = previousStatus;
       return;
     }
 
