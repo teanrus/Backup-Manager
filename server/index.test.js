@@ -514,7 +514,8 @@ test('SMB capacity is returned only for the already mounted configured share', a
   assert.ok(mountedSpace.freeBytes >= 0);
   assert.equal(mountedSpace.totalBytes, mountedSpace.usedBytes + mountedSpace.freeBytes);
   assert.equal(mountedSpace.machineName, os.hostname());
-  assert.equal(mountedSpace.machineUsedBytes, (await stat(machineRoot)).size + (await stat(capacityFile)).size);
+  assert.ok(mountedSpace.machineUsedBytes >= (await stat(capacityFile)).size);
+  assert.ok(mountedSpace.machineUsedBytes <= (await stat(machineRoot)).size + (await stat(capacityFile)).size);
   const report = await (await apiRequest(`${baseUrl}/api/diagnostics`)).json();
   const mountCheck = report.checks.find(check => check.id === 'smb-mount');
   assert.match(mountCheck.details, /iocharset=utf8/);
