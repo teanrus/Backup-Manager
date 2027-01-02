@@ -40,6 +40,7 @@ mkdir -p \
     "$PACKAGE_ROOT/usr/share/doc/$PACKAGE_NAME" \
     "$PACKAGE_ROOT/etc/nginx/conf.d" \
     "$PACKAGE_ROOT/usr/lib/systemd/system" \
+    "$PACKAGE_ROOT/etc/logrotate.d" \
     "$PACKAGE_ROOT/var/lib/backup-manager" \
     "$PACKAGE_ROOT/var/log/backup-manager"
 
@@ -65,6 +66,12 @@ install -m 644 "$SCRIPT_DIR/DEBIAN/conffiles" "$PACKAGE_ROOT/DEBIAN/conffiles"
 install -m 755 "$SCRIPT_DIR/DEBIAN/postinst" "$PACKAGE_ROOT/DEBIAN/postinst"
 install -m 755 "$SCRIPT_DIR/DEBIAN/prerm" "$PACKAGE_ROOT/DEBIAN/prerm"
 install -m 755 "$SCRIPT_DIR/DEBIAN/postrm" "$PACKAGE_ROOT/DEBIAN/postrm"
+install -m 644 "$PROJECT_DIR/LICENSE" "$PACKAGE_ROOT/usr/share/doc/$PACKAGE_NAME/copyright"
+mkdir -p "$PACKAGE_ROOT/usr/share/doc/$PACKAGE_NAME/manual"
+cp -a "$PROJECT_DIR/manual/." "$PACKAGE_ROOT/usr/share/doc/$PACKAGE_NAME/manual/"
+if [ -f "$SCRIPT_DIR/backup-manager.logrotate" ]; then
+    install -m 644 "$SCRIPT_DIR/backup-manager.logrotate" "$PACKAGE_ROOT/etc/logrotate.d/backup-manager"
+fi
 sed "s/^Version: .*/Version: $VERSION/" "$SCRIPT_DIR/DEBIAN/control" > "$PACKAGE_ROOT/DEBIAN/control"
 
 chmod 755 "$PACKAGE_ROOT/var/lib/backup-manager"

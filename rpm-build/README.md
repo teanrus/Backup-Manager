@@ -47,7 +47,7 @@ sudo dnf install nodejs npm rpm-build
 RPM объявляет следующие системные зависимости:
 
 - Nginx;
-- Node.js 18 или новее для работы установленного backend;
+- Node.js 20 или новее для работы установленного backend;
 - `rsync`;
 - CIFS utilities (`cifs-utils`);
 - Samba client (`samba-client`);

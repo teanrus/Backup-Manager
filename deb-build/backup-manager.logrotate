@@ -1,0 +1,12 @@
+/var/log/backup-manager/nginx-access.log /var/log/backup-manager/nginx-error.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    sharedscripts
+    postrotate
+        systemctl reload nginx.service >/dev/null 2>&1 || true
+    endscript
+}

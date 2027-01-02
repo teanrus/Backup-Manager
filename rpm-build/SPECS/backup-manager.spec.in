@@ -9,7 +9,7 @@ Obsoletes:      redos-backup-manager < 2.17.2-2
 Provides:       redos-backup-manager = %{version}-%{release}
 
 Requires:       nginx
-Requires:       nodejs >= 18
+Requires:       nodejs >= 20
 Requires:       rsync
 Requires:       cifs-utils
 Requires:       samba-client
@@ -58,6 +58,8 @@ mkdir -p %{buildroot}%{_licensedir}/%{name}
 mkdir -p %{buildroot}/var/log/backup-manager
 mkdir -p %{buildroot}/var/run/backup-manager
 mkdir -p %{buildroot}/var/lib/backup-manager
+mkdir -p %{buildroot}/usr/share/doc/%{name}/manual
+cp -a %{_sourcedir}/manual/. %{buildroot}/usr/share/doc/%{name}/manual/
 
 # ==========================================
 # Копирование веб-приложения
@@ -212,6 +214,7 @@ fi
 %dir /usr/share/backup-manager
 /usr/share/backup-manager/web/*
 /usr/share/backup-manager/server/*
+%doc /usr/share/doc/%{name}/manual/*
 
 # Скрипты
 /usr/share/backup-manager/scripts/backup.sh
@@ -239,7 +242,7 @@ fi
 %ghost /var/run/backup-manager
 
 %changelog
-* Tue Nov 25 2026 Backup Manager Team <backup@example.invalid> - 3.3.0-4
+* Tue Nov 25 2026 Backup Manager Team <backup@example.invalid> - 3.4.1-0
 - Add retention limits and SMTP notifications
 - Add settings export/import and improved change previews
 - Include runtime dependencies in DEB and RPM packages

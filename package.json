@@ -33,6 +33,6 @@
     "typescript": "^5.7.0",
     "vite": "^6.3.5"
   },
-  "version": "3.4.1",
+  "version": "3.4.2",
   "packageRelease": 0
 }

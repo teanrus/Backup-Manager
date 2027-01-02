@@ -77,7 +77,7 @@ dpkg-deb --version
 Зависимости приложения указаны в `DEBIAN/control` и при установке разрешаются `apt`:
 
 - `nginx`;
-- `nodejs` версии 18 или новее;
+- `nodejs` версии 20 или новее;
 - `rsync`;
 - `cifs-utils`;
 - `smbclient`;

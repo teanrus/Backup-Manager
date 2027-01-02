@@ -92,6 +92,8 @@ cp "$SCRIPT_DIR/SOURCES/backup-manager.conf" ~/rpmbuild/SOURCES/
 cp "$SCRIPT_DIR/SOURCES/backup-manager.desktop" ~/rpmbuild/SOURCES/
 cp "$SCRIPT_DIR/SOURCES/backup-manager-api.service" ~/rpmbuild/SOURCES/
 cp "$PROJECT_DIR/LICENSE" ~/rpmbuild/SOURCES/
+rm -rf ~/rpmbuild/SOURCES/manual
+cp -r "$PROJECT_DIR/manual" ~/rpmbuild/SOURCES/manual
 
 # Копирование собранного веб-приложения
 rm -rf ~/rpmbuild/SOURCES/dist

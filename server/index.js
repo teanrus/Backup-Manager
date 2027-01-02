@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { createServer } from 'node:http';
@@ -631,6 +631,10 @@ function sendJson(response, status, body) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
   });
   response.end(JSON.stringify(body));
 }
@@ -639,7 +643,11 @@ function isAuthorized(request) {
   if (!apiTokenPath) return true;
   const expected = Buffer.from(`backup:${apiToken}`).toString('base64');
   const supplied = request.headers.authorization?.match(/^Basic ([A-Za-z0-9+/=]+)$/)?.[1];
-  return supplied === expected;
+  if (!supplied) return false;
+  const suppliedBytes = Buffer.from(supplied);
+  const expectedBytes = Buffer.from(expected);
+  return suppliedBytes.length === expectedBytes.length &&
+    timingSafeEqual(suppliedBytes, expectedBytes);
 }
 
 async function readJson(request) {
@@ -841,12 +849,19 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
   }
   if (settings.webhookEnabled) {
     let webhookProtocol;
+    let webhookHost = '';
     try {
-      webhookProtocol = new URL(settings.webhookUrl).protocol;
+      const webhookUrl = new URL(settings.webhookUrl);
+      webhookProtocol = webhookUrl.protocol;
+      webhookHost = webhookUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     } catch {
       webhookProtocol = '';
     }
-    if (!['http:', 'https:'].includes(webhookProtocol)) {
+    const privateHost = webhookHost === 'localhost' ||
+      webhookHost.endsWith('.localhost') ||
+      webhookHost.endsWith('.local') ||
+      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|fc|fd)/i.test(webhookHost);
+    if (!['http:', 'https:'].includes(webhookProtocol) || privateHost) {
       const error = new Error('Укажите корректный HTTP(S)-адрес Webhook.');
       error.status = 400;
       throw error;
@@ -2494,6 +2509,7 @@ function validateSshRequest(body) {
 function listUsbDevices() {
   const result = spawnSync('lsblk', ['-J', '-b', '-o', 'NAME,KNAME,PATH,TYPE,SIZE,FSTYPE,MOUNTPOINTS,RM,RO,MODEL,SERIAL,TRAN'], {
     encoding: 'utf8',
+    timeout: 10_000,
   });
   if (result.status !== 0) {
     const error = new Error('Не удалось получить список USB-накопителей.');
@@ -3247,6 +3263,13 @@ async function handleRequest(request, response) {
       const sourceResult = await calculateSourceSize(body.sources);
       const operationId = randomUUID();
       const destinationRoot = path.posix.join(destination, getHostname());
+      let destinationLockKey;
+      try {
+        destinationLockKey = acquireDestinationLock(`ssh://${ssh.host}:${ssh.port}${destinationRoot}`);
+      } catch (error) {
+        error.status = 409;
+        throw error;
+      }
       directCopyStatuses.set(operationId, {
         id: operationId,
         type: 'ssh',
@@ -3321,6 +3344,8 @@ async function handleRequest(request, response) {
             message: error.message || 'Ошибка копирования по SSH.',
           });
           await addLog('error', `Ошибка резервной копии по SSH: ${error.message}`);
+        } finally {
+          destinationLocks.delete(destinationLockKey);
         }
       })();
       return sendJson(response, 202, directCopyStatuses.get(operationId));
@@ -3345,6 +3370,13 @@ async function handleRequest(request, response) {
       }
       const destinationRoot = path.join(mountPoint, getHostname());
       await mkdir(destinationRoot, { recursive: true });
+      let destinationLockKey;
+      try {
+        destinationLockKey = acquireDestinationLock(path.resolve(destinationRoot));
+      } catch (error) {
+        error.status = 409;
+        throw error;
+      }
       const operationId = randomUUID();
       directCopyStatuses.set(operationId, {
         id: operationId,
@@ -3411,6 +3443,8 @@ async function handleRequest(request, response) {
             message: error.message || 'Ошибка копирования на USB.',
           });
           await addLog('error', `Ошибка резервной копии на USB: ${error.message}`);
+        } finally {
+          destinationLocks.delete(destinationLockKey);
         }
       })();
       return sendJson(response, 202, directCopyStatuses.get(operationId));

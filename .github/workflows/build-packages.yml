@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  pull_request:
   release:
     types:
       - published
@@ -36,15 +37,31 @@ jobs:
           command -v rpmbuild
           command -v minisign
 
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --omit=dev --prefix server
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Run tests
+        run: node --test
+
+      - name: Build web application
+        run: npm run build
+
       - name: Configure package update signing key
         env:
           MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
         run: |
-          if [ -z "$MINISIGN_PUBLIC_KEY" ]; then
+          if [ -z "$MINISIGN_PUBLIC_KEY" ] && [ "${{ github.event_name }}" = "release" ]; then
             echo "::error::MINISIGN_PUBLIC_KEY is required for signed releases"
             exit 1
           fi
-          printf '%s\n' "$MINISIGN_PUBLIC_KEY" > server/update-public-key.minisig
+          if [ -n "$MINISIGN_PUBLIC_KEY" ]; then
+            printf '%s\n' "$MINISIGN_PUBLIC_KEY" > server/update-public-key.minisig
+          fi
 
       - name: Build RPM package
         run: bash ./rpm-build/build-rpm.sh
@@ -56,6 +73,7 @@ jobs:
         run: cp "$HOME"/rpmbuild/RPMS/noarch/backup-manager-*.rpm dist/packages/
 
       - name: Create package checksums
+        if: github.event_name == 'release'
         env:
           MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -70,6 +88,7 @@ jobs:
           minisign -S -m SHA256SUMS -s "$RUNNER_TEMP/minisign.key" -x SHA256SUMS.minisig -W
 
       - name: Create or update dist release
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
