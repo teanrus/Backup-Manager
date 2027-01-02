@@ -146,7 +146,11 @@ before(async () => {
   await writeFile(path.join(mockBinDir, 'sfdisk'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$SFDISK_ARGS_LOG"\ncat > "$SFDISK_INPUT_LOG"\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(mockBinDir, 'udevadm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(mockBinDir, 'mkfs.ntfs'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$MKFS_NTFS_ARGS_LOG"\nexit 0\n', { mode: 0o755 });
-  await writeFile(path.join(mockBinDir, 'smbclient'), '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "mock smbclient 1.0\\n"; fi\nexit 0\n', { mode: 0o755 });
+  await writeFile(
+    path.join(mockBinDir, 'smbclient'),
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then printf "mock smbclient 1.0\\n"; exit 0; fi\nif [ -f "$(dirname "$0")/smbclient-interface-error" ]; then printf "ERROR: Could not determine network interfaces, you must use a interfaces config line\\n" >&2; exit 1; fi\nexit 0\n',
+    { mode: 0o755 },
+  );
   await writeFile(path.join(mockBinDir, 'lsblk'), '#!/bin/sh\nprintf "%s\\n" "$MOCK_LSBLK_JSON"\n', { mode: 0o755 });
   await writeFile(
     path.join(mockBinDir, 'sshpass'),
@@ -611,6 +615,22 @@ test('diagnostics checks system requirements without creating an SMB mountpoint'
       password: '', domain: 'WORKGROUP', mountPoint: path.join(dataDir, 'mount'),
     }),
   });
+});
+
+test('diagnostics warns when smbclient cannot determine local network interfaces', async () => {
+  const interfaceErrorFlag = path.join(dataDir, 'bin', 'smbclient-interface-error');
+  await writeFile(interfaceErrorFlag, '');
+  try {
+    const response = await apiRequest(`${baseUrl}/api/diagnostics`);
+    assert.equal(response.status, 200);
+    const report = await response.json();
+    const smbAccess = report.checks.find(check => check.id === 'smb-access');
+    assert.equal(smbAccess.status, 'warning');
+    assert.match(smbAccess.message, /smbclient не смог определить сетевые интерфейсы/);
+    assert.match(smbAccess.details, /Could not determine network interfaces/);
+  } finally {
+    await rm(interfaceErrorFlag, { force: true });
+  }
 });
 
 test('large-file transfer limit is disabled by default with a 50 MB threshold', async () => {

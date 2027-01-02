@@ -1300,7 +1300,21 @@ async function runSystemDiagnostics() {
         return diagnosticResult('smb-access', 'Доступность SMB', 'error', 'Проверка невозможна: не найдена команда smbclient.');
       }
       const startedAt = Date.now();
-      await testSmbConnection();
+      try {
+        await testSmbConnection();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/Could not determine network interfaces/i.test(message)) {
+          return diagnosticResult(
+            'smb-access',
+            'Доступность SMB',
+            'warning',
+            'Локальный smbclient не смог определить сетевые интерфейсы; доступность SMB этим способом не подтверждена. Задания подключают ресурс отдельно через CIFS.',
+            message,
+          );
+        }
+        throw error;
+      }
       return diagnosticResult(
         'smb-access',
         'Доступность SMB',
