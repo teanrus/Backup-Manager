@@ -20,6 +20,7 @@ install: build
 	sudo mkdir -p /usr/share/$(PKG_NAME)/scripts
 	sudo mkdir -p /usr/share/$(PKG_NAME)/server
 	sudo install -d -m 755 /usr/share/icons/hicolor/scalable/apps
+	sudo install -d -m 755 /usr/share/icons/hicolor/256x256/apps
 	sudo mkdir -p /etc/$(PKG_NAME)
 	sudo mkdir -p /var/log/$(PKG_NAME)
 	
@@ -35,6 +36,7 @@ install: build
 	sudo install -m 644 rpm-build/SOURCES/backup-manager-api.service /usr/lib/systemd/system/
 	sudo install -m 644 rpm-build/SOURCES/backup-manager.desktop /usr/share/applications/
 	sudo install -m 644 assets/backup-manager.svg /usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg
+	sudo install -m 644 assets/backup-manager.png /usr/share/icons/hicolor/256x256/apps/teanrus-backup-manager.png
 	sudo update-desktop-database >/dev/null 2>&1 || true
 	sudo install -d -m 700 /var/lib/backup-manager
 	sudo systemctl daemon-reload

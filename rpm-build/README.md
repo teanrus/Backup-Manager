@@ -52,7 +52,8 @@ RPM объявляет следующие системные зависимос�
 - CIFS utilities (`cifs-utils`);
 - Samba client (`samba-client`);
 - OpenSSL;
-- systemd.
+- systemd;
+- `curl` — используется для загрузки Minisign с GitHub при установке пакета, если системная версия отсутствует; в этом случае нужен доступ к GitHub.
 
 Для работы также необходимы:
 

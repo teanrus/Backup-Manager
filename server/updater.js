@@ -12,7 +12,9 @@ const releasePageUrl = `https://github.com/${repository}/releases/tag/${releaseT
 const maxPackageBytes = 250 * 1024 * 1024;
 const checksumManifestName = 'SHA256SUMS';
 const checksumSignatureName = 'SHA256SUMS.minisig';
-const embeddedUpdatePublicKeyPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'update-public-key.minisig');
+const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
+const embeddedUpdatePublicKeyPath = path.join(serverDirectory, 'update-public-key.minisig');
+const bundledMinisignPath = path.join(serverDirectory, 'minisign');
 
 function runQuery(command, args) {
   const result = spawnSync(command, args, {
@@ -218,13 +220,19 @@ export function verifyPackageChecksum(packageBytes, manifest, assetName) {
   }
 }
 
-async function verifyChecksumManifestSignature(packageDirectory, checksumManifest) {
+export async function verifyChecksumManifestSignature(
+  packageDirectory,
+  checksumManifest,
+  { minisignPath = bundledMinisignPath } = {},
+) {
   const signatureUrl = `https://github.com/${repository}/releases/download/${releaseTag}/${checksumSignatureName}`;
   const signatureResponse = await fetch(signatureUrl, {
     headers: { 'User-Agent': 'Backup-Manager' },
     signal: AbortSignal.timeout(30_000),
   });
-  if (!signatureResponse.ok) return;
+  if (!signatureResponse.ok) {
+    throw new Error(`Не удалось скачать подпись контрольных сумм из GitHub (HTTP ${signatureResponse.status}).`);
+  }
 
   const signatureBytes = await readLimitedBody(
     signatureResponse,
@@ -232,7 +240,9 @@ async function verifyChecksumManifestSignature(packageDirectory, checksumManifes
     'Размер подписи контрольных сумм превышает допустимый предел 64 КБ.',
     'GitHub не вернул подпись контрольных сумм.',
   );
-  if (!signatureBytes.toString('utf8').startsWith('untrusted comment:')) return;
+  if (!signatureBytes.toString('utf8').startsWith('untrusted comment:')) {
+    throw new Error(`Файл ${checksumSignatureName} имеет некорректный формат.`);
+  }
 
   let publicKey = process.env.BACKUP_MANAGER_UPDATE_PUBLIC_KEY;
   if (!publicKey) {
@@ -252,13 +262,18 @@ async function verifyChecksumManifestSignature(packageDirectory, checksumManifes
   await writeFile(manifestPath, checksumManifest, { mode: 0o600, flag: 'wx' });
   await writeFile(signaturePath, signatureBytes, { mode: 0o600, flag: 'wx' });
   await writeFile(publicKeyPath, publicKey, { mode: 0o600, flag: 'wx' });
-  const result = spawnSync('minisign', ['-Vm', manifestPath, '-x', signaturePath, '-p', publicKeyPath], {
+  const minisignArgs = ['-Vm', manifestPath, '-x', signaturePath, '-p', publicKeyPath];
+  let result = spawnSync(minisignPath, minisignArgs, {
     encoding: 'utf8',
     timeout: 10_000,
   });
-  if (result.error?.code === 'ENOENT') {
-    throw new Error('Для проверки подписи обновления требуется утилита minisign.');
+  if (result.error?.code === 'ENOENT' && minisignPath !== 'minisign') {
+    result = spawnSync('minisign', minisignArgs, {
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
   }
+  if (result.error?.code === 'ENOENT') throw new Error('Для проверки подписи обновления требуется утилита minisign.');
   if (result.error) throw new Error(`Не удалось проверить подпись обновления: ${result.error.message}`);
   if (result.status !== 0) {
     throw new Error(`Подпись файла контрольных сумм не прошла проверку: ${result.stderr.trim() || 'недопустимая подпись'}`);

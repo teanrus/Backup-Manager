@@ -91,6 +91,7 @@ cp "$SCRIPT_DIR/SOURCES/backup.conf" ~/rpmbuild/SOURCES/
 cp "$SCRIPT_DIR/SOURCES/backup-manager.conf" ~/rpmbuild/SOURCES/
 cp "$SCRIPT_DIR/SOURCES/backup-manager.desktop" ~/rpmbuild/SOURCES/
 cp "$SCRIPT_DIR/SOURCES/backup-manager-api.service" ~/rpmbuild/SOURCES/
+cp "$PROJECT_DIR/scripts/install-minisign.sh" ~/rpmbuild/SOURCES/
 cp "$PROJECT_DIR/LICENSE" ~/rpmbuild/SOURCES/
 rm -rf ~/rpmbuild/SOURCES/manual
 cp -r "$PROJECT_DIR/manual" ~/rpmbuild/SOURCES/manual
@@ -114,6 +115,7 @@ cp "$PROJECT_DIR/server/package-lock.json" ~/rpmbuild/SOURCES/server/
 cp -r "$PROJECT_DIR/server/node_modules" ~/rpmbuild/SOURCES/server/
 
 cp "$PROJECT_DIR/assets/backup-manager.svg" ~/rpmbuild/SOURCES/teanrus-backup-manager.svg
+cp "$PROJECT_DIR/assets/backup-manager.png" ~/rpmbuild/SOURCES/teanrus-backup-manager.png
 echo "  ✓ Иконка найдена и скопирована"
 
 echo "✓ Структура rpmbuild подготовлена"
@@ -127,7 +129,7 @@ cd ~/rpmbuild
 
 # Проверка что все файлы на месте
 MISSING=0
-for f in backup.sh backup-all.sh mount-smb.sh setup.sh backup.conf backup-manager.conf backup-manager.desktop backup-manager-api.service teanrus-backup-manager.svg LICENSE; do
+for f in backup.sh backup-all.sh mount-smb.sh setup.sh backup.conf backup-manager.conf backup-manager.desktop backup-manager-api.service teanrus-backup-manager.svg teanrus-backup-manager.png LICENSE; do
     if [ ! -f "SOURCES/$f" ]; then
         echo "  ⚠ Отсутствует: SOURCES/$f"
         MISSING=$((MISSING + 1))

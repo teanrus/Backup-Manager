@@ -379,6 +379,7 @@ test('API persists application data and protects SMB credentials', async () => {
   const stateResponse = await apiRequest(`${baseUrl}/api/state`);
   const state = await stateResponse.json();
   assert.equal(typeof state.settings.smtpAvailable, 'boolean');
+  assert.equal(state.settings.webhookAllowPrivateNetwork, false);
   if (!state.settings.smtpAvailable) {
     assert.match(state.settings.smtpUnavailableReason, /SMTP-уведомления отключены/);
     const testEmailResponse = await apiRequest(`${baseUrl}/api/settings/test-email`, { method: 'POST' });
@@ -403,6 +404,35 @@ test('API persists application data and protects SMB credentials', async () => {
 
   const crossOrigin = await apiRequest(`${baseUrl}/api/state`, { headers: { Origin: 'http://attacker.example' } });
   assert.equal(crossOrigin.status, 403);
+});
+
+test('Webhook private-network opt-in is boolean and required for private URLs', async () => {
+  const initialSettings = (await (await apiRequest(`${baseUrl}/api/state`)).json()).settings;
+  const updateSettings = webhookAllowPrivateNetwork => apiRequest(`${baseUrl}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...initialSettings,
+      webhookEnabled: true,
+      webhookUrl: 'http://192.168.10.25:8080/notify',
+      webhookAllowPrivateNetwork,
+    }),
+  });
+
+  try {
+    assert.equal((await updateSettings(false)).status, 400);
+    assert.equal((await updateSettings('yes')).status, 400);
+    assert.equal((await updateSettings(true)).status, 200);
+    const state = await (await apiRequest(`${baseUrl}/api/state`)).json();
+    assert.equal(state.settings.webhookAllowPrivateNetwork, true);
+  } finally {
+    const response = await apiRequest(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(initialSettings),
+    });
+    assert.equal(response.status, 200);
+  }
 });
 
 test('API rejects mutations without a JSON content type', async () => {

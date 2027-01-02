@@ -22,6 +22,9 @@ Requires:       e2fsprogs
 Requires:       openssl
 Requires:       systemd
 Requires:       policycoreutils
+Requires:       curl
+Requires:       coreutils
+Requires:       tar
 
 %description
 Приложение для локального управления резервным копированием каталогов
@@ -50,6 +53,7 @@ mkdir -p %{buildroot}/usr/share/backup-manager/web
 mkdir -p %{buildroot}/usr/share/backup-manager/scripts
 mkdir -p %{buildroot}/usr/share/backup-manager/server
 mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
+mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
 mkdir -p %{buildroot}/etc/backup-manager
 mkdir -p %{buildroot}/etc/nginx/conf.d
 mkdir -p %{buildroot}/usr/lib/systemd/system
@@ -75,6 +79,7 @@ install -m 755 %{_sourcedir}/backup-all.sh %{buildroot}/usr/share/backup-manager
 install -m 755 %{_sourcedir}/mount-smb.sh %{buildroot}/usr/share/backup-manager/scripts/mount-smb.sh
 install -m 755 %{_sourcedir}/setup.sh %{buildroot}/usr/share/backup-manager/scripts/setup.sh
 install -m 755 %{_sourcedir}/uninstall.sh %{buildroot}/usr/share/backup-manager/scripts/uninstall.sh
+install -m 755 %{_sourcedir}/install-minisign.sh %{buildroot}/usr/share/backup-manager/scripts/install-minisign.sh
 
 # ==========================================
 # Установка конфигурации
@@ -91,6 +96,7 @@ install -m 644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 # Установка иконки и desktop файла
 # ==========================================
 install -m 644 %{_sourcedir}/teanrus-backup-manager.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg
+install -m 644 %{_sourcedir}/teanrus-backup-manager.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/teanrus-backup-manager.png
 install -m 644 %{_sourcedir}/backup-manager.desktop %{buildroot}/usr/share/applications/backup-manager.desktop
 
 # ==========================================
@@ -118,6 +124,8 @@ fi
 
 %post
 set -e
+/usr/share/backup-manager/scripts/install-minisign.sh
+
 MIGRATION_DIR=/var/lib/backup-manager/.rpm-migration
 if [ -f "$MIGRATION_DIR/backup.conf" ]; then
     install -m 600 "$MIGRATION_DIR/backup.conf" /etc/backup-manager/backup.conf
@@ -188,6 +196,9 @@ update-desktop-database >/dev/null 2>&1 || true
 
 # Уведомление при полном удалении
 if [ $1 -eq 0 ]; then
+    if [ -e /usr/share/backup-manager/server/minisign ]; then
+        rm -f /usr/share/backup-manager/server/minisign
+    fi
     echo ""
     echo "=========================================="
     echo " Резервное копирование удалено"
@@ -214,6 +225,7 @@ fi
 %dir /usr/share/backup-manager
 /usr/share/backup-manager/web/*
 /usr/share/backup-manager/server/*
+%ghost /usr/share/backup-manager/server/minisign
 %doc /usr/share/doc/%{name}/manual/*
 
 # Скрипты
@@ -222,9 +234,11 @@ fi
 /usr/share/backup-manager/scripts/mount-smb.sh
 /usr/share/backup-manager/scripts/setup.sh
 /usr/share/backup-manager/scripts/uninstall.sh
+/usr/share/backup-manager/scripts/install-minisign.sh
 
 # Иконка приложения
 /usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg
+/usr/share/icons/hicolor/256x256/apps/teanrus-backup-manager.png
 
 # Конфигурация
 %config(noreplace) /etc/backup-manager/backup.conf

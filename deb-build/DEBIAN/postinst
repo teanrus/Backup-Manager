@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 
+/usr/share/backup-manager/scripts/install-minisign.sh
+
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi

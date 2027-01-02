@@ -247,6 +247,13 @@ export const NotificationSettingsPage: React.FC<NotificationSettingsPageProps> =
             />
           </div>
         </div>
+        {toggle(
+          'Разрешить Webhook в частной сети',
+          settings.webhookAllowPrivateNetwork,
+          () => update({ webhookAllowPrivateNetwork: !settings.webhookAllowPrivateNetwork }),
+          'Включайте только для доверенного адреса. Loopback, link-local и зарезервированные адреса остаются запрещены.',
+          !settings.webhookEnabled,
+        )}
         <p className="text-xs text-slate-500 mt-3">
           Запрос содержит JSON с полями level, message, jobName, hostname и text. Секрет передаётся в заголовке X-Backup-Manager-Secret.
         </p>

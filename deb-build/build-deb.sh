@@ -37,6 +37,7 @@ mkdir -p \
     "$PACKAGE_ROOT/usr/share/backup-manager/scripts" \
     "$PACKAGE_ROOT/usr/share/applications" \
     "$PACKAGE_ROOT/usr/share/icons/hicolor/scalable/apps" \
+    "$PACKAGE_ROOT/usr/share/icons/hicolor/256x256/apps" \
     "$PACKAGE_ROOT/usr/share/doc/$PACKAGE_NAME" \
     "$PACKAGE_ROOT/etc/nginx/conf.d" \
     "$PACKAGE_ROOT/usr/lib/systemd/system" \
@@ -56,8 +57,10 @@ install -m 644 "$PROJECT_DIR/server/install-package-update.sh" "$PACKAGE_ROOT/us
 install -m 644 "$PROJECT_DIR/server/package.json" "$PACKAGE_ROOT/usr/share/backup-manager/server/package.json"
 install -m 644 "$PROJECT_DIR/server/package-lock.json" "$PACKAGE_ROOT/usr/share/backup-manager/server/package-lock.json"
 cp -a "$PROJECT_DIR/server/node_modules" "$PACKAGE_ROOT/usr/share/backup-manager/server/node_modules"
+install -m 755 "$PROJECT_DIR/scripts/install-minisign.sh" "$PACKAGE_ROOT/usr/share/backup-manager/scripts/install-minisign.sh"
 install -m 644 "$SCRIPT_DIR/../rpm-build/SOURCES/backup-manager.desktop" "$PACKAGE_ROOT/usr/share/applications/backup-manager.desktop"
 install -m 644 "$PROJECT_DIR/assets/backup-manager.svg" "$PACKAGE_ROOT/usr/share/icons/hicolor/scalable/apps/teanrus-backup-manager.svg"
+install -m 644 "$PROJECT_DIR/assets/backup-manager.png" "$PACKAGE_ROOT/usr/share/icons/hicolor/256x256/apps/teanrus-backup-manager.png"
 install -m 644 "$PROJECT_DIR/LICENSE" "$PACKAGE_ROOT/usr/share/doc/$PACKAGE_NAME/copyright"
 install -m 755 "$SCRIPT_DIR/setup.sh" "$PACKAGE_ROOT/usr/share/backup-manager/scripts/setup.sh"
 install -m 644 "$SCRIPT_DIR/backup-manager-api.service" "$PACKAGE_ROOT/usr/lib/systemd/system/backup-manager-api.service"

@@ -25,6 +25,7 @@ const emptyState: AppState = {
     notifyEmail: '', notifyLevel: 'warnings_errors', smtpEnabled: false, smtpHost: '', smtpPort: 587, smtpSecure: false,
     smtpUsername: '', smtpPassword: '', smtpPasswordConfigured: false,
     webhookEnabled: false, webhookUrl: '', webhookSecret: '', webhookSecretConfigured: false,
+    webhookAllowPrivateNetwork: false,
     hookEnabled: false, hookScriptPath: '',
     logRetention: 30, parallelJobs: 1,
   },

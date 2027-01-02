@@ -26,6 +26,7 @@ export interface BackupSettings {
   webhookUrl: string;
   webhookSecret: string;
   webhookSecretConfigured?: boolean;
+  webhookAllowPrivateNetwork: boolean;
   hookEnabled: boolean;
   hookScriptPath: string;
   logRetention: number;

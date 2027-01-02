@@ -10,4 +10,10 @@ if [ "$1" = purge ]; then
     rmdir /etc/backup-manager 2>/dev/null || true
 fi
 
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    if [ -e /usr/share/backup-manager/server/minisign ]; then
+        rm -f /usr/share/backup-manager/server/minisign
+    fi
+fi
+
 exit 0

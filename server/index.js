@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { checkForUpdate, preparePackageUpdate, readUpdateStatus } from './updater.js';
 import { loadSmtpTransporter } from './smtp.js';
 import { validateUsbVolumeLabel } from './usb-format.js';
+import { sendWebhookRequest, validateWebhookUrl } from './webhook.js';
 
 const { transporter: nodemailer, unavailableReason: smtpUnavailableReason } = await loadSmtpTransporter();
 const dataDir = path.resolve(process.env.BACKUP_MANAGER_DATA_DIR || path.join(os.homedir(), '.backup-manager'));
@@ -153,6 +154,7 @@ const defaultState = () => ({
     webhookEnabled: false,
     webhookUrl: '',
     webhookSecret: '',
+    webhookAllowPrivateNetwork: false,
     hookEnabled: false,
     hookScriptPath: '',
     logRetention: 30,
@@ -192,6 +194,10 @@ async function loadState() {
     }
     if (typeof saved.settings?.webhookEnabled !== 'boolean') {
       loadedState.settings.webhookEnabled = false;
+      stateNeedsMigration = true;
+    }
+    if (typeof saved.settings?.webhookAllowPrivateNetwork !== 'boolean') {
+      loadedState.settings.webhookAllowPrivateNetwork = false;
       stateNeedsMigration = true;
     }
     if (typeof saved.settings?.hookEnabled !== 'boolean') {
@@ -476,13 +482,6 @@ async function sendWebhookNotification(level, message, jobName, subject, text, t
   const settings = state.settings;
   if (!settings.webhookEnabled) throw new Error('Канал Webhook отключён.');
   if (!settings.webhookUrl) throw new Error('Укажите адрес Webhook.');
-  let url;
-  try {
-    url = new URL(settings.webhookUrl);
-  } catch {
-    throw new Error('Укажите корректный адрес Webhook.');
-  }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Webhook поддерживает только HTTP(S).');
   const payload = {
     source: 'backup-manager',
     hostname: os.hostname(),
@@ -494,25 +493,12 @@ async function sendWebhookNotification(level, message, jobName, subject, text, t
     subject,
     text,
   };
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Backup-Manager',
-        ...(settings.webhookSecret ? { 'X-Backup-Manager-Secret': settings.webhookSecret } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Webhook вернул HTTP ${response.status}.`);
-    }
-  } finally {
-    clearTimeout(timeout);
-  }
+  await sendWebhookRequest({
+    url: settings.webhookUrl,
+    secret: settings.webhookSecret,
+    allowPrivateNetwork: settings.webhookAllowPrivateNetwork,
+    payload,
+  });
 }
 
 async function sendHookNotification(level, message, jobName, subject, text, timestamp) {
@@ -778,6 +764,7 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
   for (const [field, label] of [
     ['smtpEnabled', 'SMTP'],
     ['webhookEnabled', 'Webhook'],
+    ['webhookAllowPrivateNetwork', 'разрешения частной сети для Webhook'],
     ['hookEnabled', 'локального hook'],
   ]) {
     if (body[field] !== undefined && typeof body[field] !== 'boolean') {
@@ -820,6 +807,7 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
         ? (state.settings.webhookSecret || '')
         : ''
     ),
+    webhookAllowPrivateNetwork: Boolean(body.webhookAllowPrivateNetwork),
     hookEnabled: Boolean(body.hookEnabled),
     hookScriptPath,
     logRetention: Number(body.logRetention),
@@ -848,22 +836,12 @@ function normalizeSettings(body, { preserveSmtpPassword = true } = {}) {
     throw error;
   }
   if (settings.webhookEnabled) {
-    let webhookProtocol;
-    let webhookHost = '';
     try {
-      const webhookUrl = new URL(settings.webhookUrl);
-      webhookProtocol = webhookUrl.protocol;
-      webhookHost = webhookUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    } catch {
-      webhookProtocol = '';
-    }
-    const privateHost = webhookHost === 'localhost' ||
-      webhookHost.endsWith('.localhost') ||
-      webhookHost.endsWith('.local') ||
-      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|fc|fd)/i.test(webhookHost);
-    if (!['http:', 'https:'].includes(webhookProtocol) || privateHost) {
-      const error = new Error('Укажите корректный HTTP(S)-адрес Webhook.');
+      validateWebhookUrl(settings.webhookUrl, settings.webhookAllowPrivateNetwork);
+    } catch (validationError) {
+      const error = new Error(validationError.message);
       error.status = 400;
+      error.cause = validationError;
       throw error;
     }
   }
