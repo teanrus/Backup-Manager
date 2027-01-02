@@ -104,15 +104,29 @@ jobs:
               --notes "Automated Debian and RPM packages built from the main branch or a published release."
           fi
 
+          gh release view dist --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+            > "$RUNNER_TEMP/dist-release-assets.txt"
+          node ./scripts/prune-release-assets.js \
+            "$RUNNER_TEMP/dist-release-assets.txt" \
+            dist/packages \
+            > "$RUNNER_TEMP/dist-assets-to-prune.txt"
+
           while IFS= read -r asset; do
-            case "$asset" in
-              backup-manager*.deb|backup-manager*.rpm|*.deb.sha256|*.rpm.sha256|SHA256SUMS|SHA256SUMS.minisig)
-                gh release delete-asset dist "$asset" \
-                  --repo "$GITHUB_REPOSITORY" \
-                  --yes
-                ;;
-            esac
-          done < <(gh release view dist --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            [ -n "$asset" ] || continue
+            if ! gh release delete-asset dist "$asset" \
+              --repo "$GITHUB_REPOSITORY" \
+              --yes; then
+              remaining_assets=$(gh release view dist --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name') || {
+                echo "::error::Could not confirm whether failed deletion removed $asset"
+                exit 1
+              }
+              if grep -Fxq "$asset" <<< "$remaining_assets"; then
+                echo "::error::Could not delete old release asset $asset"
+                exit 1
+              fi
+              echo "::warning::GitHub returned an error after removing $asset; continuing"
+            fi
+          done < "$RUNNER_TEMP/dist-assets-to-prune.txt"
 
           gh release upload dist dist/packages/* \
             --repo "$GITHUB_REPOSITORY" \
