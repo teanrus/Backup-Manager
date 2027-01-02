@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const repository = 'teanrus/Backup-Manager';
 const releaseTag = 'dist';
@@ -10,6 +11,8 @@ const releaseAssetsUrl = `https://github.com/${repository}/releases/expanded_ass
 const releasePageUrl = `https://github.com/${repository}/releases/tag/${releaseTag}`;
 const maxPackageBytes = 250 * 1024 * 1024;
 const checksumManifestName = 'SHA256SUMS';
+const checksumSignatureName = 'SHA256SUMS.minisig';
+const embeddedUpdatePublicKeyPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'update-public-key.minisig');
 
 function runQuery(command, args) {
   const result = spawnSync(command, args, {
@@ -215,6 +218,53 @@ export function verifyPackageChecksum(packageBytes, manifest, assetName) {
   }
 }
 
+async function verifyChecksumManifestSignature(packageDirectory, checksumManifest) {
+  const signatureUrl = `https://github.com/${repository}/releases/download/${releaseTag}/${checksumSignatureName}`;
+  const signatureResponse = await fetch(signatureUrl, {
+    headers: { 'User-Agent': 'Backup-Manager' },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!signatureResponse.ok) return;
+
+  const signatureBytes = await readLimitedBody(
+    signatureResponse,
+    64 * 1024,
+    'Размер подписи контрольных сумм превышает допустимый предел 64 КБ.',
+    'GitHub не вернул подпись контрольных сумм.',
+  );
+  if (!signatureBytes.toString('utf8').startsWith('untrusted comment:')) return;
+
+  let publicKey = process.env.BACKUP_MANAGER_UPDATE_PUBLIC_KEY;
+  if (!publicKey) {
+    try {
+      publicKey = await readFile(embeddedUpdatePublicKeyPath, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  if (!publicKey?.trim()) {
+    throw new Error(`Найдено ${checksumSignatureName}, но встроенный публичный ключ обновлений отсутствует.`);
+  }
+
+  const manifestPath = path.join(packageDirectory, checksumManifestName);
+  const signaturePath = path.join(packageDirectory, checksumSignatureName);
+  const publicKeyPath = path.join(packageDirectory, 'update-public-key.minisig');
+  await writeFile(manifestPath, checksumManifest, { mode: 0o600, flag: 'wx' });
+  await writeFile(signaturePath, signatureBytes, { mode: 0o600, flag: 'wx' });
+  await writeFile(publicKeyPath, publicKey, { mode: 0o600, flag: 'wx' });
+  const result = spawnSync('minisign', ['-Vm', manifestPath, '-x', signaturePath, '-p', publicKeyPath], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  if (result.error?.code === 'ENOENT') {
+    throw new Error('Для проверки подписи обновления требуется утилита minisign.');
+  }
+  if (result.error) throw new Error(`Не удалось проверить подпись обновления: ${result.error.message}`);
+  if (result.status !== 0) {
+    throw new Error(`Подпись файла контрольных сумм не прошла проверку: ${result.stderr.trim() || 'недопустимая подпись'}`);
+  }
+}
+
 function verifyPackage(packagePath, format, expectedVersion) {
   const result = format === 'deb'
     ? spawnSync('dpkg-deb', ['--field', packagePath, 'Package', 'Version', 'Architecture'], { encoding: 'utf8', timeout: 20_000 })
@@ -273,6 +323,7 @@ export async function preparePackageUpdate(update, dataDir, updaterScriptPath) {
       'GitHub не вернул файл контрольных сумм.',
     );
     const checksumManifest = checksumBytes.toString('utf8');
+    await verifyChecksumManifestSignature(packageDirectory, checksumManifest);
 
     const response = await fetch(downloadUrl, {
       headers: { 'User-Agent': 'Backup-Manager' },

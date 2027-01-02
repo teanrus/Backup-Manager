@@ -53,6 +53,30 @@ const defaultExcludePatterns = [
   '.~lock.*',
   '#*#',
 ];
+
+function escapeRsyncAbsolutePattern(directory) {
+  return `/${directory.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/***`;
+}
+
+function secretBackupExcludeArgs() {
+  const directories = new Set([
+    dataDir,
+    path.dirname(serverDirectory),
+    '/etc/backup-manager',
+  ]);
+  return [...directories]
+    .filter(directory => path.isAbsolute(directory))
+    .map(directory => `--exclude=${escapeRsyncAbsolutePattern(directory)}`);
+}
+
+function isSensitiveBackupSource(sourcePath) {
+  const normalized = path.resolve(sourcePath);
+  return normalized === '/' ||
+    normalized === '/etc' ||
+    normalized === '/lib' ||
+    normalized === '/usr/lib' ||
+    normalized.startsWith('/var/lib/backup-manager');
+}
 const runningJobs = new Set();
 const activeProcesses = new Map();
 const cancelledJobs = new Set();
@@ -1637,6 +1661,9 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
 
     const destination = path.join(machineRoot, safeDirectoryName(job.name));
     if (!dryRun) await mkdir(destination, { recursive: true });
+    if (isSensitiveBackupSource(sourcePath)) {
+      await addLog('warning', 'Источник резервной копии содержит системные каталоги и может включать секреты приложения (пароли, токены, htpasswd). Каталоги Backup Manager исключены автоматически.', job.name);
+    }
     const baseArgs = [
       '-a',
       '--no-links',
@@ -1645,6 +1672,7 @@ async function executeBackup({ jobId, dryRun, previousStatus, manual, approvalPl
       '--one-file-system',
       '--stats',
     ];
+    baseArgs.push(...secretBackupExcludeArgs());
     baseArgs.push(...settings.excludePatterns.map(pattern => `--exclude=${pattern}`));
     if (settings.excludeLargeFiles) baseArgs.push(`--max-size=${settings.maxFileSizeMB}MB`);
     if (settings.compression) baseArgs.push('-z');
@@ -2018,9 +2046,66 @@ async function resolveRecoveryPath(relativePath, allowRoot = true) {
   return target;
 }
 
+async function assertArchiveTreeSafe(root) {
+  const resolvedRoot = await realpath(root);
+  async function walk(directory) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const entryPath = path.join(directory, entry.name);
+      const entryStats = await lstat(entryPath);
+      if (entryStats.isSymbolicLink()) {
+        throw new Error(`Архив содержит символическую ссылку: ${path.relative(resolvedRoot, entryPath)}`);
+      }
+      const resolvedEntry = await realpath(entryPath);
+      const relative = path.relative(resolvedRoot, resolvedEntry);
+      if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error(`Архив содержит объект за пределами временного каталога: ${entry.name}`);
+      }
+      if (entryStats.isDirectory()) await walk(entryPath);
+      else if (!entryStats.isFile()) {
+        throw new Error(`Архив содержит неподдерживаемый тип объекта: ${entry.name}`);
+      }
+    }
+  }
+  await walk(resolvedRoot);
+}
+
 async function restoreRecoveryEntry(source, target, sourceStats) {
   if (sourceStats.isFile() && source.endsWith('.tar.gz')) {
-    await runCommand('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', source, '-C', target]);
+    const listedNames = await runCommand('tar', ['-tzf', source]);
+    for (const entry of listedNames.split(/\r?\n/).filter(Boolean)) {
+      const normalized = entry.replaceAll('\\', '/');
+      if (normalized.startsWith('/') || normalized.split('/').includes('..')) {
+        throw new Error(`Архив содержит небезопасный путь: ${entry}`);
+      }
+    }
+
+    const verboseListing = await runCommand('tar', ['-tvzf', source]);
+    for (const line of verboseListing.split(/\r?\n/).filter(Boolean)) {
+      const type = line.trimStart()[0];
+      if (type && ['l', 'h', 'b', 'c', 'p'].includes(type)) {
+        throw new Error(`Архив содержит неподдерживаемый тип объекта (${type}).`);
+      }
+    }
+
+    const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'backup-manager-safe-restore-'));
+    try {
+      await runCommand('tar', [
+        '--no-same-owner',
+        '--no-same-permissions',
+        '--no-overwrite-dir',
+        '-xzf',
+        source,
+        '-C',
+        temporaryDirectory,
+      ]);
+      await assertArchiveTreeSafe(temporaryDirectory);
+      await runRsync(
+        ['-rt', '--no-links', '--no-devices', '--no-specials', `${temporaryDirectory}${path.sep}`, `${target}${path.sep}`],
+        { source: temporaryDirectory, destination: target },
+      );
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
     return;
   }
   const args = ['-a', '--no-links', '--no-devices', '--no-specials', '--one-file-system'];
@@ -3093,6 +3178,7 @@ async function handleRequest(request, response) {
               const args = [
                 '-aHAX', '--numeric-ids', '--info=progress2',
                 ...directCopyExcludeArgs,
+                ...secretBackupExcludeArgs(),
                 ...state.settings.excludePatterns.map(pattern => `--exclude=${pattern}`),
                 '--no-specials', '--no-devices',
                 '-e', sshTransport,
@@ -3186,6 +3272,7 @@ async function handleRequest(request, response) {
             const args = [
               ...metadataArgs, '--no-links', '--info=progress2',
               ...directCopyExcludeArgs,
+              ...secretBackupExcludeArgs(),
               ...state.settings.excludePatterns.map(pattern => `--exclude=${pattern}`),
               '--no-specials', '--no-devices',
               `${source}${path.sep}`, `${target}${path.sep}`,

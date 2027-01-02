@@ -31,9 +31,20 @@ jobs:
       - name: Install package builders
         run: |
           sudo apt-get update
-          sudo apt-get install --yes dpkg-dev rpm
+          sudo apt-get install --yes dpkg-dev rpm minisign
           command -v dpkg-deb
           command -v rpmbuild
+          command -v minisign
+
+      - name: Configure package update signing key
+        env:
+          MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+        run: |
+          if [ -z "$MINISIGN_PUBLIC_KEY" ]; then
+            echo "::error::MINISIGN_PUBLIC_KEY is required for signed releases"
+            exit 1
+          fi
+          printf '%s\n' "$MINISIGN_PUBLIC_KEY" > server/update-public-key.minisig
 
       - name: Build RPM package
         run: bash ./rpm-build/build-rpm.sh
@@ -45,9 +56,18 @@ jobs:
         run: cp "$HOME"/rpmbuild/RPMS/noarch/backup-manager-*.rpm dist/packages/
 
       - name: Create package checksums
+        env:
+          MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
+          if [ -z "$MINISIGN_PUBLIC_KEY" ] || [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::MINISIGN_PUBLIC_KEY and MINISIGN_SECRET_KEY are required for signed releases"
+            exit 1
+          fi
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           cd dist/packages
           sha256sum -- *.deb *.rpm > SHA256SUMS
+          minisign -S -m SHA256SUMS -s "$RUNNER_TEMP/minisign.key" -x SHA256SUMS.minisig -W
 
       - name: Create or update dist release
         env:
