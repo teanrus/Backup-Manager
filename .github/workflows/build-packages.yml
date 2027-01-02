@@ -8,6 +8,7 @@ on:
   release:
     types:
       - published
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -55,7 +56,7 @@ jobs:
         env:
           MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
         run: |
-          if [ -z "$MINISIGN_PUBLIC_KEY" ] && [ "${{ github.event_name }}" = "release" ]; then
+          if [ -z "$MINISIGN_PUBLIC_KEY" ] && [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "::error::MINISIGN_PUBLIC_KEY is required for signed releases"
             exit 1
           fi
@@ -73,7 +74,7 @@ jobs:
         run: cp "$HOME"/rpmbuild/RPMS/noarch/backup-manager-*.rpm dist/packages/
 
       - name: Create package checksums
-        if: github.event_name == 'release'
+        if: github.event_name != 'pull_request'
         env:
           MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -84,11 +85,14 @@ jobs:
           fi
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           cd dist/packages
+          for package in *.deb *.rpm; do
+            sha256sum -- "$package" | tee "${package}.sha256" > /dev/null
+          done
           sha256sum -- *.deb *.rpm > SHA256SUMS
           minisign -S -m SHA256SUMS -s "$RUNNER_TEMP/minisign.key" -x SHA256SUMS.minisig -W
 
       - name: Create or update dist release
-        if: github.event_name == 'release'
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -99,6 +103,16 @@ jobs:
               --title "Backup Manager distribution packages" \
               --notes "Automated Debian and RPM packages built from the main branch or a published release."
           fi
+
+          while IFS= read -r asset; do
+            case "$asset" in
+              backup-manager*.deb|backup-manager*.rpm|*.deb.sha256|*.rpm.sha256|SHA256SUMS|SHA256SUMS.minisig)
+                gh release delete-asset dist "$asset" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --yes
+                ;;
+            esac
+          done < <(gh release view dist --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
 
           gh release upload dist dist/packages/* \
             --repo "$GITHUB_REPOSITORY" \
