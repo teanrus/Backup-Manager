@@ -617,7 +617,17 @@ test('diagnostics checks system requirements without creating an SMB mountpoint'
   });
 });
 
-test('diagnostics warns when smbclient cannot determine local network interfaces', async () => {
+test('diagnostics reports an informational notice when smbclient cannot determine local network interfaces', async () => {
+  const previousSmbConfig = (await (await apiRequest(`${baseUrl}/api/state`)).json()).smbConfig;
+  const smbResponse = await apiRequest(`${baseUrl}/api/smb`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      server: 'files.example.local', share: 'backups', username: 'backup-user',
+      password: '', domain: 'WORKGROUP', mountPoint: mockSmbMountPoint,
+    }),
+  });
+  assert.equal(smbResponse.status, 200);
   const interfaceErrorFlag = path.join(dataDir, 'bin', 'smbclient-interface-error');
   await writeFile(interfaceErrorFlag, '');
   try {
@@ -625,11 +635,20 @@ test('diagnostics warns when smbclient cannot determine local network interfaces
     assert.equal(response.status, 200);
     const report = await response.json();
     const smbAccess = report.checks.find(check => check.id === 'smb-access');
-    assert.equal(smbAccess.status, 'warning');
-    assert.match(smbAccess.message, /smbclient не смог определить сетевые интерфейсы/);
-    assert.match(smbAccess.details, /Could not determine network interfaces/);
+    assert.equal(smbAccess.status, 'info');
+    assert.match(smbAccess.message, /не влияет на подключение заданий через CIFS/);
+    assert.match(smbAccess.message, /не подтверждена/);
+    assert.equal(smbAccess.details, undefined);
   } finally {
     await rm(interfaceErrorFlag, { force: true });
+    if (previousSmbConfig.server && previousSmbConfig.share && previousSmbConfig.username) {
+      const restoreResponse = await apiRequest(`${baseUrl}/api/smb`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...previousSmbConfig, password: '' }),
+      });
+      assert.equal(restoreResponse.status, 200);
+    }
   }
 });
 

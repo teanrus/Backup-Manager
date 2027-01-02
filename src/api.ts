@@ -62,7 +62,7 @@ export interface SettingsExport {
 export interface DiagnosticCheck {
   id: string;
   label: string;
-  status: 'ok' | 'warning' | 'error';
+  status: 'ok' | 'info' | 'warning' | 'error';
   message: string;
   details?: string;
   capacity?: {

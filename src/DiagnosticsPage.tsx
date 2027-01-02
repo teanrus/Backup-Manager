@@ -3,6 +3,7 @@ import { api, DiagnosticsReport, DiagnosticCheck, formatTimestamp } from './api'
 
 const statusConfig = {
   ok: { icon: 'fa-circle-check', label: 'В норме', classes: 'border-green-200 bg-green-50 text-green-800' },
+  info: { icon: 'fa-circle-info', label: 'Информация', classes: 'border-blue-200 bg-blue-50 text-blue-800' },
   warning: { icon: 'fa-triangle-exclamation', label: 'Внимание', classes: 'border-amber-200 bg-amber-50 text-amber-800' },
   error: { icon: 'fa-circle-xmark', label: 'Ошибка', classes: 'border-red-200 bg-red-50 text-red-800' },
 };

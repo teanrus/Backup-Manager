@@ -23,6 +23,7 @@ It is designed for selective directory and user-data backups, not for full disk 
 - **Destinations:** SMB/CIFS shares, remote Linux hosts over SSH, and USB drives (NTFS, ext4, exFAT).
 - **Integrity checks:** post-copy verification with rsync checksums; archives are checked with `tar -tzf` and `tar --compare` before a new version is published.
 - **Safety controls:** dry-run preview, confirmation for mass deletion above a 20% threshold, delayed deletion, automatic cancellation of scheduled runs with unsafe deletion plans, and explicit destruction confirmation before USB formatting.
+- **Default exclusions:** hidden files and directories (`.config`, `.ssh`, `.local`) are skipped by the default `.*` mask; a “Home directory with dotfiles” preset in Settings removes that mask while keeping the other exclusions.
 - **Recovery:** browse backup storage, download individual files, restore into an empty directory, and test-restore a selected backup.
 - **Scheduling and monitoring:** manual, hourly, daily, and weekly schedules; progress reporting; stop; logs; environment diagnostics; settings export/import.
 - **Notifications:** SMTP email, HTTP(S) webhooks, and a local hook script.

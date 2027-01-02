@@ -1308,9 +1308,8 @@ async function runSystemDiagnostics() {
           return diagnosticResult(
             'smb-access',
             'Доступность SMB',
-            'warning',
-            'Локальный smbclient не смог определить сетевые интерфейсы; доступность SMB этим способом не подтверждена. Задания подключают ресурс отдельно через CIFS.',
-            message,
+            'info',
+            'Дополнительная проверка через smbclient недоступна. Это не влияет на подключение заданий через CIFS; доступность SMB этой проверкой не подтверждена.',
           );
         }
         throw error;

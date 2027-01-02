@@ -11,12 +11,13 @@ import base64
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "1.7"
+VERSION = "1.8"
 WINDOWS_FORBIDDEN = set('<>:"|?*\\')
 STRICT_EXTRA = set("!+&;$`'#")
 RESERVED_RE = re.compile(
@@ -176,6 +177,18 @@ def scan_directory(dirpath, strict, apply, log_handle, state):
             "old_display": display_name(old_name), "new_display": display_name(new_name),
             "status": "planned",
         }
+        if apply:
+            try:
+                source_stat = os.lstat(old_path)
+            except OSError as exc:
+                record["status"] = "failed"
+                record["error"] = str(exc)
+                append_jsonl(log_handle, record)
+                state["failed"] += 1
+                print(f"[ОШИБКА] Исходный путь изменился до переименования: {exc}", file=sys.stderr)
+                continue
+            record["source_dev"] = source_stat.st_dev
+            record["source_ino"] = source_stat.st_ino
         print("[RENAME]" if apply else "[WOULD RENAME]")
         print(f"  Старое: {display_name(old_name)}")
         print(f"  Новое:  {display_name(new_name)}")
@@ -207,7 +220,7 @@ def main():
     parser.add_argument("--log", help="Путь к новому JSONL-журналу (существующий файл не перезаписывается)")
     args = parser.parse_args()
 
-    target = os.path.abspath(os.fsencode(args.target))
+    target = os.path.realpath(os.path.abspath(os.fsencode(args.target)))
     if not os.path.isdir(target):
         parser.error(f"'{args.target}' не является доступным каталогом")
 
@@ -242,12 +255,17 @@ def main():
     print(f"Ошибок: {state['failed']}")
     print(f"Журнал: {os.fsdecode(log_path)}")
     if not args.apply and state["renamed"]:
-        command = f'"{sys.argv[0]}" "{args.target}" --apply'
+        command = [
+            sys.executable,
+            os.path.abspath(sys.argv[0]),
+            os.fsdecode(target),
+            "--apply",
+        ]
         if args.strict:
-            command += " --strict"
-        command += f' --log "{os.fsdecode(log_path)}"'
+            command.append("--strict")
         print("\nЭто был DRY-RUN. Для применения выполните:")
-        print("  " + command)
+        print("  " + shlex.join(command))
+        print("  Будет создан отдельный журнал применения.")
     return 1 if state["failed"] else 0
 
 if __name__ == "__main__":

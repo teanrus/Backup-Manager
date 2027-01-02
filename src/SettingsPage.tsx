@@ -25,6 +25,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
     setSaved(false);
   };
 
+  const applyDotfilePreset = () => update({
+    excludePatterns: settings.excludePatterns.filter(pattern => pattern.trim() !== '.*'),
+  });
+
+  const applyStandardExcludePreset = () => update({
+    excludePatterns: [
+      '.*',
+      ...settings.excludePatterns.filter(pattern => pattern.trim() !== '.*'),
+    ],
+  });
+
   const handleSave = async () => {
     setSaving(true);
     const success = await onSave(settings);
@@ -163,8 +174,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings: savedSetti
               className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none"
               aria-describedby="rsync-exclude-help"
             />
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button
+                type="button"
+                onClick={applyDotfilePreset}
+                className="px-3 py-1.5 text-xs bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100"
+              >
+                Пресет «Домашний каталог с dotfile»
+              </button>
+              <button
+                type="button"
+                onClick={applyStandardExcludePreset}
+                className="px-3 py-1.5 text-xs bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
+              >
+                Исключать скрытые (.*)
+              </button>
+            </div>
             <p id="rsync-exclude-help" className="text-xs text-slate-500 mt-1.5">
-              Используются шаблоны rsync. Удалите стандартную строку, чтобы отключить соответствующее исключение, или добавьте свою маску. Ярлыки рабочего стола Linux `*.desktop`, временные файлы и файлы блокировок Р-7 Офис исключаются по умолчанию.
+              Используются шаблоны rsync. Строка `.*` исключает все скрытые файлы и каталоги (`.config`, `.ssh`, `.local` и другие). Чтобы резервировать домашний каталог вместе со скрытыми данными, нажмите пресет «Домашний каталог с dotfile»: маска `.*` будет убрана, остальные маски сохранятся. Кнопка «Исключать скрытые (.*)» возвращает стандартное поведение. Удалите стандартную строку, чтобы отключить соответствующее исключение, или добавьте свою маску. Ярлыки рабочего стола Linux `*.desktop`, временные файлы и файлы блокировок Р-7 Офис исключаются по умолчанию.
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
