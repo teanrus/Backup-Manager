@@ -892,7 +892,12 @@ function runCommand(command, args, options = {}) {
     if (jobId) activeProcesses.set(jobId, child);
     let stdout = '';
     let stderr = '';
+    let rsyncStderrHead = '';
     const appendOutput = (current, chunk) => `${current}${chunk.toString()}`.slice(-100_000);
+    const appendHead = (current, chunk) => {
+      const next = `${current}${chunk.toString()}`;
+      return next.length <= 100_000 ? next : next.slice(0, 100_000);
+    };
     child.stdout.on('data', chunk => {
       stdout = appendOutput(stdout, chunk);
       onStdoutBytes?.(chunk.length);
@@ -900,6 +905,7 @@ function runCommand(command, args, options = {}) {
     });
     child.stderr.on('data', chunk => {
       stderr = appendOutput(stderr, chunk);
+      if (command === 'rsync') rsyncStderrHead = appendHead(rsyncStderrHead, chunk);
       onStderr?.(chunk.toString());
     });
     child.once('error', error => {
@@ -915,7 +921,12 @@ function runCommand(command, args, options = {}) {
       const status = code === null
         ? `${command} завершился по сигналу ${signal || 'неизвестно'}`
         : `${command} завершился с кодом ${code}`;
-      const details = stderr.trim() || 'Команда не сообщила подробностей в stderr.';
+      let details = stderr.trim() || 'Команда не сообщила подробностей в stderr.';
+      if (command === 'rsync' && rsyncStderrHead.trim()) {
+        const head = rsyncStderrHead.trim();
+        const tail = stderr.trim();
+        details = head === tail ? head : `${head}\n[... вывод ограничен ...]\n${tail}`;
+      }
       const explanation = command === 'rsync' && code === 23
         ? 'Код 23 rsync: частичная передача из-за ошибки; ниже приведён исходный stderr.\n'
         : '';
@@ -924,7 +935,11 @@ function runCommand(command, args, options = {}) {
       commandError.args = [...args];
       commandError.exitCode = code;
       commandError.signal = signal;
-      commandError.stderr = stderr;
+      commandError.stderr = command === 'rsync' && rsyncStderrHead.trim()
+        ? (rsyncStderrHead.trim() === stderr.trim()
+          ? stderr
+          : `${rsyncStderrHead.trim()}\n[... вывод ограничен ...]\n${stderr.trim()}`)
+        : stderr;
       reject(commandError);
     });
   });

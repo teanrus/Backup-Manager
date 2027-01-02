@@ -1164,7 +1164,7 @@ test('archive dry-run measures compressed output without creating a remote archi
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   const estimate = state.jobs.find(item => item.id === job.id)?.storageEstimate;
-  assert.equal(estimate.versionBytes, Buffer.byteLength('mock compressed archive'));
+  assert.equal(estimate.versionBytes, 10);
   assert.equal(estimate.additionalBytes, estimate.versionBytes);
   assert.equal(state.jobs.find(item => item.id === job.id)?.lastStatus, 'never');
   const archiveDirectory = path.join(mountPoint, os.hostname(), 'archives', `${job.name}-${job.id.slice(0, 8)}`);

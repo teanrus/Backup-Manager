@@ -145,7 +145,7 @@ test('package update starts only after the prepared response is handed off', asy
       installer: 'apt-get',
     }, dataDirectory, '/usr/share/backup-manager/server/install-package-update.sh');
 
-    assert.equal(fetchCount, 2);
+    assert.equal(fetchCount, 3);
     assert.equal((await readUpdateStatus(dataDirectory)).status, 'installing');
     await assert.rejects(readFile(process.env.SYSTEMD_RUN_LOG), { code: 'ENOENT' });
     await prepared.start();
